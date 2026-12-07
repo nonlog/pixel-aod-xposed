@@ -36,6 +36,7 @@
     <string name="lockscreen_notifications_compatibility_note">Fixes an OOS bug that hides lockscreen notifications after unlock. System privacy rules still apply.</string>
     <string name="title_lockscreen_policy">Lockscreen Notification Fix</string>
     <string name="desc_lockscreen_policy">Keep notifications visible after unlock</string>
+    <string name="title_lockscreen_notification_gap">Clock position above notifications</string>
     <string name="title_debug_logging">Debug Logging</string>
     <string name="desc_debug_logging">Write detailed diagnostic logs</string>
     <string name="section_transitions">Transitions</string>

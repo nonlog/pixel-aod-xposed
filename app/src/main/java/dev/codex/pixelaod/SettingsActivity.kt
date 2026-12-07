@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Policy
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
@@ -273,6 +274,14 @@ private fun SettingsContent(
     val lockscreenPolicy = remember {
         mutableStateOf(
             prefs.schemaBoolean(PixelAodSettings.KEY_LOCKSCREEN_NOTIFICATION_POLICY, true)
+        )
+    }
+    val lockscreenNotificationGap = remember {
+        mutableFloatStateOf(
+            prefs.schemaFloat(
+                PixelAodSettings.KEY_LOCKSCREEN_NOTIFICATION_GAP,
+                PixelAodSettings.DEFAULT_LOCKSCREEN_NOTIFICATION_GAP_DP
+            )
         )
     }
     val debugLogging = remember {
@@ -992,12 +1001,27 @@ private fun SettingsContent(
                         title = stringResource(R.string.title_lockscreen_policy),
                         subtitle = stringResource(R.string.desc_lockscreen_policy),
                         checked = lockscreenPolicy.value,
-                        showDivider = false
+                        showDivider = true
                     ) {
                         lockscreenPolicy.value = it
                         updateModuleBooleanSetting(
                             context,
                             PixelAodSettings.KEY_LOCKSCREEN_NOTIFICATION_POLICY,
+                            it
+                        )
+                    }
+                    PixelAodSliderRow(
+                        icon = Icons.Outlined.SwapVert,
+                        title = stringResource(R.string.title_lockscreen_notification_gap),
+                        valueText = "${lockscreenNotificationGap.floatValue.toInt()} dp",
+                        value = lockscreenNotificationGap.floatValue,
+                        valueRange = 0f..120f,
+                        showDivider = false
+                    ) {
+                        lockscreenNotificationGap.floatValue = it
+                        updateModuleFloatSetting(
+                            context,
+                            PixelAodSettings.KEY_LOCKSCREEN_NOTIFICATION_GAP,
                             it
                         )
                     }

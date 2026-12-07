@@ -20,6 +20,8 @@ public final class PixelAodSettings {
     public static final String KEY_LOCKSCREEN_CLOCK = PixelAodSettingsSchema.KEY_LOCKSCREEN_CLOCK;
     public static final String KEY_LOCKSCREEN_NOTIFICATION_POLICY =
             PixelAodSettingsSchema.KEY_LOCKSCREEN_NOTIFICATION_POLICY;
+    public static final String KEY_LOCKSCREEN_NOTIFICATION_GAP =
+            PixelAodSettingsSchema.KEY_LOCKSCREEN_NOTIFICATION_GAP;
     public static final String KEY_NON_LOCKSCREEN_AOD_TRANSITION =
             PixelAodSettingsSchema.KEY_NON_LOCKSCREEN_AOD_TRANSITION;
     public static final String KEY_WEATHER = PixelAodSettingsSchema.KEY_WEATHER;
@@ -85,6 +87,8 @@ public final class PixelAodSettings {
     public static final float DEFAULT_AOD_WEIGHT = PixelAodSettingsSchema.DEFAULT_AOD_WEIGHT;
     public static final float DEFAULT_LOCKSCREEN_WEIGHT =
             PixelAodSettingsSchema.DEFAULT_LOCKSCREEN_WEIGHT;
+    public static final float DEFAULT_LOCKSCREEN_NOTIFICATION_GAP_DP =
+            PixelAodSettingsSchema.DEFAULT_LOCKSCREEN_NOTIFICATION_GAP_DP;
     private static final Map<String, String> CACHE = new HashMap<>();
     private static long lastLoadMillis;
     private static int cachedUserId = Integer.MIN_VALUE;
