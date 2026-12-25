@@ -1,13 +1,14 @@
 # Changelog
 
 ## [Unreleased]
+
+## [0.1.82] - 2026-12-25
 ### Bug Fixes
-- Fixed the Pixel AOD session never starting and **Keep AOD while charging** having no effect on OxygenOS 16.0.5, where `AodRecord` has no `dispatch(event)` and `AodUpdateManager#isDisplayModeAllowUpdateClock()` is inlined into `AodRecord#needUpdateClock()`.
-- Fixed the clock disappearing for about one second between the lockscreen and AOD on OxygenOS 16.0.5: the Pixel clock now morphs straight into AOD, without the vendor's panel OFF pulse and black mask in between.
-- Fixed colored notification icons turning solid white on AOD when they reused the slot of a white icon.
+- Fixed the Pixel AOD session never starting and **Keep AOD while charging** having no effect on OxygenOS 16.0.5 Classic AOD devices where `AodRecord` omits `dispatch(event)` and inlines `AodUpdateManager#isDisplayModeAllowUpdateClock()` into `AodRecord#needUpdateClock()`, while keeping Panoramic / Workshop (`KeyguardPlugin`) AOD hosts untouched ([#11](https://github.com/nonlog/pixel-aod-xposed/pull/11), thanks to [@Ruchan10](https://github.com/Ruchan10)).
+- Fixed the clock disappearing for about one second between the lockscreen and AOD on OxygenOS 16.0.5 Classic AOD so the Pixel clock morphs straight into AOD without the vendor panel-off pulse and black mask in between ([#11](https://github.com/nonlog/pixel-aod-xposed/pull/11)).
 
 ### Improvements
-- Added an optional **Colored Notification Icons** setting (off by default) that shows full-color app icons on AOD, and tinted Android/SystemUI status icons as templates so their placeholder colors are never shown.
+- Added an optional **Colored Notification Icons** setting (off by default) that renders full-color app icons on AOD while keeping Android/SystemUI status icons monochrome-tinted as templates and clearing stale tints across reused icon slots ([#11](https://github.com/nonlog/pixel-aod-xposed/pull/11), thanks to [@Ruchan10](https://github.com/Ruchan10)).
 
 ## [0.1.81] - 2026-12-24
 ### Bug Fixes
