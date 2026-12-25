@@ -51,6 +51,8 @@ public final class PixelAodSettings {
             PixelAodSettingsSchema.KEY_AOD_LIVE_UPDATES;
     public static final String KEY_NOTIFICATION_ICONS =
             PixelAodSettingsSchema.KEY_NOTIFICATION_ICONS;
+    public static final String KEY_COLORED_NOTIFICATION_ICONS =
+            PixelAodSettingsSchema.KEY_COLORED_NOTIFICATION_ICONS;
     public static final String KEY_NOTIFICATION_OVERFLOW_STYLE =
             PixelAodSettingsSchema.KEY_NOTIFICATION_OVERFLOW_STYLE;
     public static final String NOTIFICATION_OVERFLOW_STYLE_PLUS_COUNT =

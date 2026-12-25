@@ -45,6 +45,19 @@ final class ClassicAodOverlayPolicy {
         return true;
     }
 
+    /**
+     * The early AOD entry runs before {@code AodClockLayout} exists, so its controller may not be
+     * readable yet. Prefer a controller {@code AodRecord} already holds, then the vendor's own
+     * Panoramic switch, then the controller the previous AOD session used.
+     */
+    static String resolveEarlyEntryController(String activeController, boolean panoramicProcess,
+            String lastLayoutController) {
+        if (activeController != null && !activeController.isEmpty()) {
+            return activeController;
+        }
+        return panoramicProcess ? PANORAMIC_AOD_CONTROLLER : lastLayoutController;
+    }
+
     static boolean shouldShowStandaloneAodHost(boolean shouldAttach, int clockLayoutVisibility,
             boolean clockLayoutHiding) {
         return shouldAttach && !clockLayoutHiding && clockLayoutVisibility == View.VISIBLE;

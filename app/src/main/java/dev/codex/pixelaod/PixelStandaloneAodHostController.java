@@ -1,10 +1,15 @@
 package dev.codex.pixelaod;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -12,6 +17,9 @@ import android.view.ViewParent;
 import android.widget.FrameLayout;
 
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -28,6 +36,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class PixelStandaloneAodHostController {
     private static final String AOD_CLOCK_LAYOUT_CLASS =
             "com.oplus.systemui.aod.aodclock.off.AodClockLayout";
+    private static final String AOD_RECORD_CLASS = "com.oplus.systemui.aod.AodRecord";
+    private static final String AOD_MASK_CONTROLLER_CLASS =
+            "com.oplus.systemui.aod.anim.OplusAODMaskAnimController";
     static final String HOST_TAG = "dev.codex.pixelaod.PIXEL_STANDALONE_AOD_HOST";
 
     private static final AtomicBoolean INSTALLED = new AtomicBoolean(false);
@@ -37,6 +48,7 @@ final class PixelStandaloneAodHostController {
 
     private static volatile ClassLoader hookClassLoader;
     private static long nextGeneration;
+    private static volatile String lastLayoutControllerClass;
 
     private PixelStandaloneAodHostController() {
     }
@@ -71,6 +83,8 @@ final class PixelStandaloneAodHostController {
             hooks += hookAfterSafe(clockLayoutClass, "onDetachedFromWindow",
                     param -> scheduleDetach(param.thisObject,
                             "AodClockLayout#onDetachedFromWindow"));
+            installEarlyEntryHooks(classLoader);
+            installEntryMaskHook(classLoader);
             PixelAodLog.i("Pixel standalone AOD host hooks installed methods=" + hooks
                     + " class=" + clockLayoutClass.getName());
         } catch (ClassNotFoundException ignored) {
@@ -78,6 +92,246 @@ final class PixelStandaloneAodHostController {
         } catch (Throwable t) {
             PixelAodLog.log("failed to install Pixel standalone AOD host hooks", t);
         }
+    }
+
+    /**
+     * AodRecord owns its root directly on OxygenOS 16.0.5. The root is created with the dream and
+     * painted black once the vendor screen-off effect completes, both before AodClockLayout exists.
+     */
+    private static void installEarlyEntryHooks(ClassLoader classLoader) {
+        try {
+            Class<?> recordClass = ModernHookBridge.findClass(AOD_RECORD_CLASS, classLoader);
+            ModernHookBridge.hookAfter(recordClass, "createAndInitRootView", param -> {
+                if (param.getResult() instanceof ViewGroup) {
+                    ViewGroup root = (ViewGroup) param.getResult();
+                    Object record = param.thisObject;
+                    runOnMain(() -> prepareEarlyEntry(record, root));
+                }
+            }, Context.class);
+            for (Method method : recordClass.getDeclaredMethods()) {
+                if ("updateRootBgColorInner".equals(method.getName())) {
+                    ModernHookBridge.hookAfter(method, param -> {
+                        Object root = ModernHookBridge.getObjectField(
+                                param.thisObject, "mRootLayout");
+                        if (root instanceof ViewGroup) {
+                            beginEarlyEntry(param.thisObject, (ViewGroup) root);
+                        }
+                    });
+                    PixelAodLog.i("installed Pixel early AOD entry hooks");
+                    return;
+                }
+            }
+        } catch (ClassNotFoundException | NoSuchMethodException absent) {
+            PixelAodLog.log("Pixel early AOD entry unavailable: " + absent.getMessage());
+        } catch (Throwable t) {
+            PixelAodLog.log("failed to install Pixel early AOD entry hooks", t);
+        }
+    }
+
+    /**
+     * The vendor covers the whole shade with an opaque mask from DREAM_START until DOZE to hide its
+     * own OFF pulse. During an early entry that mask only blacks out the running Pixel clock.
+     */
+    private static void installEntryMaskHook(ClassLoader classLoader) {
+        try {
+            Class<?> maskClass = ModernHookBridge.findClass(
+                    AOD_MASK_CONTROLLER_CLASS, classLoader);
+            ModernHookBridge.hookAfter(maskClass, "addMaskOffForRealAodAnimation", param -> {
+                if (!(param.args[0] instanceof View) || !(param.getResult() instanceof List)
+                        || ((List<?>) param.getResult()).isEmpty()
+                        || !(((List<?>) param.getResult()).get(0) instanceof Animator)) {
+                    return;
+                }
+                View mask = (View) param.args[0];
+                // Runs after the vendor listener that makes the mask visible, in the same frame.
+                // The vendor mask-out animation still ends it in its usual GONE state.
+                ((Animator) ((List<?>) param.getResult()).get(0)).addListener(
+                        new AnimatorListenerAdapter() {
+                            @Override
+                            public void onAnimationStart(Animator animation) {
+                                if (isEarlyEntryActive()) {
+                                    mask.setVisibility(View.INVISIBLE);
+                                    PixelAodLog.i("kept vendor AOD entry mask hidden");
+                                }
+                            }
+                        });
+            }, View.class, long.class);
+            PixelAodLog.i("installed Pixel AOD entry mask hook");
+        } catch (ClassNotFoundException | NoSuchMethodException absent) {
+            PixelAodLog.log("vendor AOD entry mask absent: " + absent.getMessage());
+        } catch (Throwable t) {
+            PixelAodLog.log("failed to install Pixel AOD entry mask hook", t);
+        }
+    }
+
+    /** Attach and lay out the hidden host while the lockscreen is still on screen. */
+    private static void prepareEarlyEntry(Object aodRecord, ViewGroup root) {
+        String source = "AodRecord#createAndInitRootView";
+        try {
+            Context context = root.getContext();
+            if (context == null || !PrimaryDisplayPolicy.isPrimary(root)
+                    || !PixelAodClockView.shouldPrepareLockscreenAodEntry(context, source)
+                    || !shouldAttachEarlyEntryHost(context, aodRecord, source)) {
+                return;
+            }
+            StandaloneRecord record = ensureHost(root, null, source);
+            if (record != null) {
+                record.earlyEntryPrepared = true;
+                record.earlyEntryStartedAt = 0L;
+                record.host.setPrimaryVisible(false, source);
+                if (isOpaqueBackground(root)) {
+                    // No screen-off effect to wait for: the root was created black, before this
+                    // host existed. Begin right after its first layout.
+                    root.post(() -> beginEarlyEntry(aodRecord, root));
+                }
+            }
+        } catch (Throwable t) {
+            PixelAodLog.log("failed to prepare Pixel early AOD entry", t);
+        }
+    }
+
+    /** The root just went opaque: continue the lockscreen clock on top of it without a gap. */
+    private static void beginEarlyEntry(Object aodRecord, ViewGroup root) {
+        String source = "AodRecord#updateRootBgColorInner#early-entry";
+        try {
+            if (!isOpaqueBackground(root)) {
+                return;
+            }
+            StandaloneRecord record;
+            synchronized (HOSTS) {
+                record = HOSTS.get(root);
+            }
+            Context context = root.getContext();
+            if (record == null || !record.earlyEntryPrepared || record.host.getParent() != root
+                    || context == null
+                    || !PixelAodClockView.shouldPrepareLockscreenAodEntry(context, source)) {
+                return;
+            }
+            record.earlyEntryPrepared = false;
+            if (!shouldAttachEarlyEntryHost(context, aodRecord, source)) {
+                // The controller became known after the hidden host was prepared.
+                detachRecord(record, source + "#policy-disabled");
+                return;
+            }
+            long startedAt = SystemClock.uptimeMillis();
+            record.earlyEntryStartedAt = startedAt;
+            PixelClockSemanticAdapter.Snapshot semantic =
+                    PixelClockSemanticAdapter.snapshot(context);
+            applySemanticData(record, semantic, source + "#semantic");
+            PixelClockPresentationModel.AodContent content = semantic != null
+                    ? semantic.content : PixelClockPresentationModel.AodContent.none();
+            PixelClockPresentationModel.Scene lockscreenScene =
+                    AodEntryHandoffPolicy.entryScene(
+                            PixelClockPluginHostController.currentVisualScene(),
+                            content.kind()
+                                    != PixelClockPresentationModel.AodContent.Kind.NONE);
+            record.host.preloadLockscreenReturn(new PixelClockPresentationModel(
+                    lockscreenScene, false, false, content), source + "#lockscreen-pose");
+            record.host.bringToFront();
+            record.host.setPrimaryVisible(true, source);
+            boolean animate = PixelAodRuntimeState.shouldAnimateScreenOffPresentation();
+            record.host.postOnAnimation(() -> {
+                if (record.earlyEntryStartedAt == startedAt
+                        && record.host.getParent() == root) {
+                    record.host.present(new PixelClockPresentationModel(
+                            PixelClockPresentationModel.Scene.LARGE, true, true, content),
+                            animate, source + "#aod-pose");
+                }
+            });
+            MAIN.postDelayed(() -> expireEarlyEntry(record, startedAt),
+                    AodEntryHandoffPolicy.EARLY_ENTRY_TIMEOUT_MILLIS);
+            PixelAodLog.i("began Pixel early AOD entry scene=" + lockscreenScene
+                    + " contentKind=" + content.kind() + " animate=" + animate);
+        } catch (Throwable t) {
+            PixelAodLog.log("failed to begin Pixel early AOD entry", t);
+        }
+    }
+
+    /** Same attach policy as {@link #syncFromClockLayout}, for when no clock layout exists yet. */
+    private static boolean shouldAttachEarlyEntryHost(Context context, Object aodRecord,
+            String source) {
+        String controllerClass = ClassicAodOverlayPolicy.resolveEarlyEntryController(
+                readSeamlessControllerClass(aodRecord), isPanoramicProcess(aodRecord),
+                lastLayoutControllerClass);
+        boolean attach = ClassicAodOverlayPolicy.shouldAttachStandaloneAodHost(
+                PixelAodSettings.getBoolean(context, PixelAodSettings.KEY_MODULE_ENABLED, true),
+                PixelAodSettings.getBoolean(context, PixelAodSettings.KEY_CUSTOM_AOD, true),
+                controllerClass, PixelClockPluginHostController.hasValidatedHost());
+        if (!attach) {
+            PixelAodLog.i("skipped Pixel early AOD entry controller=" + controllerClass
+                    + " source=" + source);
+        }
+        return attach;
+    }
+
+    /** AodRecord creates its Workshop/Panoramic controller lazily; null until it is in use. */
+    private static String readSeamlessControllerClass(Object aodRecord) {
+        for (Class<?> type = aodRecord != null ? aodRecord.getClass() : null;
+                type != null && type != Object.class; type = type.getSuperclass()) {
+            for (Field field : type.getDeclaredFields()) {
+                if (field.getType().isPrimitive() || Modifier.isStatic(field.getModifiers())) {
+                    continue;
+                }
+                try {
+                    field.setAccessible(true);
+                    Object value = field.get(aodRecord);
+                    String name = value != null ? value.getClass().getName() : null;
+                    if (ClassicAodOverlayPolicy.isSeamlessClockPluginController(name)) {
+                        return name;
+                    }
+                } catch (Throwable ignored) {
+                    // Keep looking; an unreadable field only leaves the controller unknown.
+                }
+            }
+        }
+        return null;
+    }
+
+    /** The vendor's own Panoramic switch, readable before its controller is created. */
+    private static boolean isPanoramicProcess(Object aodRecord) {
+        try {
+            return Boolean.TRUE.equals(ModernHookBridge.callMethod(
+                    ModernHookBridge.getObjectField(aodRecord, "mAODDisplayUtil"),
+                    "isPanoramicProcessType"));
+        } catch (Throwable absent) {
+            return false;
+        }
+    }
+
+    private static void expireEarlyEntry(StandaloneRecord record, long startedAt) {
+        if (record.earlyEntryStartedAt != startedAt) {
+            return;
+        }
+        record.earlyEntryStartedAt = 0L;
+        ViewGroup clockLayout = record.clockLayout.get();
+        if (clockLayout == null || clockLayout.getVisibility() != View.VISIBLE
+                || isClockLayoutHiding(clockLayout)) {
+            record.host.setPrimaryVisible(false, "early-entry-timeout");
+            PixelAodLog.i("Pixel early AOD entry expired without a vendor reveal");
+        }
+    }
+
+    /** True while the Pixel host bridges the vendor gap; safe to call from any thread. */
+    static boolean isEarlyEntryActive() {
+        long now = SystemClock.uptimeMillis();
+        for (StandaloneRecord record : HOSTS.snapshot()) {
+            if (record != null && AodEntryHandoffPolicy.isEarlyEntryActive(
+                    record.earlyEntryStartedAt, now)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isEarlyEntryActive(StandaloneRecord record) {
+        return record != null && AodEntryHandoffPolicy.isEarlyEntryActive(
+                record.earlyEntryStartedAt, SystemClock.uptimeMillis());
+    }
+
+    private static boolean isOpaqueBackground(View view) {
+        Drawable background = view.getBackground();
+        return background instanceof ColorDrawable
+                && Color.alpha(((ColorDrawable) background).getColor()) == 255;
     }
 
     static boolean hasValidatedHost() {
@@ -349,6 +603,7 @@ final class PixelStandaloneAodHostController {
             }
             StandaloneRecord record = findRecordForClockLayout(clockLayout);
             if (record != null && record.host.getParent() == record.root) {
+                record.earlyEntryStartedAt = 0L;
                 record.host.setPrimaryVisible(false, source);
             }
         });
@@ -368,7 +623,9 @@ final class PixelStandaloneAodHostController {
                 return;
             }
             StandaloneRecord record = findRecordForClockLayout(clockLayout);
-            if (record != null && record.host.getParent() == record.root) {
+            // initDreamWindow adds AodClockLayout INVISIBLE; that is not a vendor hide.
+            if (record != null && record.host.getParent() == record.root
+                    && !(isEarlyEntryActive(record) && !isClockLayoutHiding(clockLayout))) {
                 record.host.setPrimaryVisible(false, source + "(" + visibility + ")");
             }
         });
@@ -397,6 +654,7 @@ final class PixelStandaloneAodHostController {
             }
             Object controller = readAodController(clockLayout);
             String controllerClass = controller != null ? controller.getClass().getName() : null;
+            lastLayoutControllerClass = controllerClass;
             boolean moduleEnabled = PixelAodSettings.getBoolean(
                     context, PixelAodSettings.KEY_MODULE_ENABLED, true);
             boolean customAodEnabled = PixelAodSettings.getBoolean(
@@ -426,12 +684,27 @@ final class PixelStandaloneAodHostController {
                     ? semantic.content : PixelClockPresentationModel.AodContent.none();
             PixelClockPresentationModel targetModel = new PixelClockPresentationModel(
                     PixelClockPresentationModel.Scene.LARGE, true, true, content);
-            record.host.present(targetModel, false, source);
+            boolean earlyEntryActive = isEarlyEntryActive(record);
+            if (AodEntryHandoffPolicy.isEntryMorphRunning(record.earlyEntryStartedAt,
+                    SystemClock.uptimeMillis(),
+                    SystemAnimationScalePolicy.scaledNonAnimatorDelayMillis(
+                            PixelClockAodTransitionPolicy.ENTRY_ANIMATION_DURATION_MS))) {
+                // The lockscreen -> AOD morph already targets this endpoint; do not snap it.
+                record.host.setAodContent(content, false);
+            } else {
+                record.host.present(targetModel, false, source);
+            }
             record.host.onTimeTick(source + "#tick");
             record.host.bringToFront();
             boolean shouldShow = ClassicAodOverlayPolicy.shouldShowStandaloneAodHost(
                     true, clockLayout.getVisibility(), isClockLayoutHiding(clockLayout))
                     && !PixelAodRuntimeState.isDeviceInteractive(context);
+            if (shouldShow) {
+                record.earlyEntryStartedAt = 0L;
+            } else if (earlyEntryActive && !isClockLayoutHiding(clockLayout)
+                    && !PixelAodRuntimeState.isDeviceInteractive(context)) {
+                shouldShow = true;
+            }
             record.host.setPrimaryVisible(shouldShow, source);
             PixelAodHook.suppressStockAodSubtreeForStandaloneHost(clockLayout, source);
         } catch (Throwable t) {
@@ -503,7 +776,8 @@ final class PixelStandaloneAodHostController {
             HOSTS.put(root, record);
         }
         PixelAodLog.i("attached Pixel standalone AOD host root=" + root.getClass().getName()
-                + " clockLayout=" + clockLayout.getClass().getName()
+                + " clockLayout="
+                + (clockLayout != null ? clockLayout.getClass().getName() : "pending")
                 + " generation=" + record.generation
                 + " source=" + source);
         return record;
@@ -691,6 +965,8 @@ final class PixelStandaloneAodHostController {
         final PixelClockHostView host;
         WeakReference<ViewGroup> clockLayout;
         long generation;
+        boolean earlyEntryPrepared;
+        volatile long earlyEntryStartedAt;
 
         StandaloneRecord(ViewGroup root, PixelClockHostView host, ViewGroup clockLayout,
                 long generation) {

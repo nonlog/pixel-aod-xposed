@@ -10,6 +10,7 @@ import android.os.Handler;
 import android.os.Looper;
 
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Method;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Extends only the native OPlus Power Saving AOD lifecycle for user-selected exceptions. */
@@ -18,6 +19,7 @@ final class PowerSavingAodController {
             "com.oplus.systemui.aod.aodclock.off.AodClockLayout";
     private static final String UPDATE_MANAGER =
             "com.oplus.systemui.aod.aodclock.off.AodUpdateManager";
+    private static final String AOD_RECORD = "com.oplus.systemui.aod.AodRecord";
     private static final AtomicBoolean INSTALLED = new AtomicBoolean(false);
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
@@ -100,12 +102,14 @@ final class PowerSavingAodController {
 
     static void onNativeEnergySavingTimeoutHeld(String source) {
         nativeTimeoutHeld = true;
-        PixelAodLog.i("held native Power Saving AOD timeout while charging source=" + source);
+        PixelAodLog.i("held native Power Saving AOD timeout plugged=" + plugged
+                + " source=" + source);
     }
 
     static void onNativeDozeScreenOffHeld(String source) {
         nativeTimeoutHeld = true;
-        PixelAodLog.i("held native Power Saving AOD screen-off while charging source=" + source);
+        PixelAodLog.i("held native Power Saving AOD screen-off plugged=" + plugged
+                + " source=" + source);
     }
 
     static boolean shouldExtendNativeEnergySavingUpdateBudget(Context context, String source) {
@@ -158,16 +162,62 @@ final class PowerSavingAodController {
             // native Peek notification transient. Returning true here prevents both the internal
             // callback and hideClock(12), while preserving native schedule/switch/proximity/power
             // gates enforced before this narrow seam.
-            ModernHookBridge.hookBefore(clazz, "isDisplayModeAllowUpdateClock", param -> {
-                if (!shouldExtendNativeEnergySavingUpdateBudget(appContext,
-                        "AodUpdateManager#isDisplayModeAllowUpdateClock")) {
-                    return;
-                }
-                param.setResult(Boolean.TRUE);
-            });
+            try {
+                ModernHookBridge.hookBefore(clazz, "isDisplayModeAllowUpdateClock", param -> {
+                    if (!shouldExtendNativeEnergySavingUpdateBudget(appContext,
+                            "AodUpdateManager#isDisplayModeAllowUpdateClock")) {
+                        return;
+                    }
+                    param.setResult(Boolean.TRUE);
+                });
+            } catch (NoSuchMethodException inlined) {
+                hookInlinedUpdateBudget(loader, clazz);
+            }
         } catch (Throwable t) {
             PixelAodLog.log("failed Power Saving AOD hide-alarm/update-budget hooks", t);
         }
+    }
+
+    /**
+     * OxygenOS 16.0.5 inlines isDisplayModeAllowUpdateClock() into AodRecord#needUpdateClock().
+     * That body already restarts the budget when AodUpdateManager.mShowClockFromAwake is set (the
+     * vendor's own scheduled-wake path), so raise the flag for exactly this call. Proximity,
+     * orientation, low-battery, schedule and switch gates run first and stay authoritative.
+     */
+    private static void hookInlinedUpdateBudget(ClassLoader loader, Class<?> updateManagerClass)
+            throws ReflectiveOperationException {
+        Method needUpdateClock = ModernHookBridge.findMethod(
+                ModernHookBridge.findClass(AOD_RECORD, loader), "needUpdateClock");
+        Method getInstance = ModernHookBridge.findMethod(
+                updateManagerClass, "getInstance", Context.class);
+        ThreadLocal<Object> armedManager = new ThreadLocal<>();
+        ModernHookBridge.hookAfter(needUpdateClock, param -> {
+            Object manager = armedManager.get();
+            if (manager == null) {
+                return;
+            }
+            armedManager.remove();
+            // A vendor gate can return before consuming the flag; never leak it past this call.
+            ModernHookBridge.callMethod(manager, "setShowClockFromAwake", false);
+        });
+        ModernHookBridge.hookBefore(needUpdateClock, param -> {
+            if (!shouldExtendNativeEnergySavingUpdateBudget(appContext,
+                    "AodRecord#needUpdateClock")) {
+                return;
+            }
+            Object manager = getInstance.invoke(null, appContext);
+            if (manager == null) {
+                return;
+            }
+            // Only arm a flag known to be clear, so the after hook never drops a vendor wake.
+            Object currentFlag = ModernHookBridge.getObjectField(manager, "mShowClockFromAwake");
+            if (!(currentFlag instanceof Boolean) || (Boolean) currentFlag) {
+                return;
+            }
+            ModernHookBridge.callMethod(manager, "setShowClockFromAwake", true);
+            armedManager.set(manager);
+        });
+        PixelAodLog.i("installed inlined Power Saving AOD update-budget hook");
     }
 
     private static void registerBatteryReceiver(Context context) {

@@ -79,6 +79,8 @@
     <string name="desc_peek_style">选择 Material 3 圆角卡片或经典纯黑文本</string>
     <string name="peek_style_material3">Material 3 卡片</string>
     <string name="peek_style_classic">经典纯黑文本</string>
+    <string name="title_colored_notification_icons">彩色通知图标</string>
+    <string name="desc_colored_notification_icons">在息屏上显示应用原色图标，而非 Pixel 单色图标</string>
     <string name="title_notification_overflow_style">通知图标折叠样式</string>
     <string name="desc_notification_overflow_style">超出上限时的息屏通知图标显示方式</string>
     <string name="notification_overflow_plus_count">5 个图标 + 数字 (+N)</string>

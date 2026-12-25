@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
@@ -62,6 +63,45 @@ public final class ClassicAodAndIssueRegressionTest {
                 true,
                 "com.oplus.systemui.aod.controller.WorkshopAodController",
                 false));
+    }
+
+    @Test
+    public void earlyEntryLeavesSeamlessControllersToTheClockPlugin() throws Exception {
+        String workshop = ClassicAodOverlayPolicy.WORKSHOP_AOD_CONTROLLER;
+        String panoramic = ClassicAodOverlayPolicy.PANORAMIC_AOD_CONTROLLER;
+        String classic = "com.oplus.systemui.aod.controller.ClassicAodController";
+        assertEquals(workshop,
+                ClassicAodOverlayPolicy.resolveEarlyEntryController(workshop, false, classic));
+        assertEquals(panoramic,
+                ClassicAodOverlayPolicy.resolveEarlyEntryController(null, true, classic));
+        assertEquals(workshop,
+                ClassicAodOverlayPolicy.resolveEarlyEntryController(null, false, workshop));
+        // OxygenOS 16.0.5 classic AOD exposes no controller at all and must keep the early entry.
+        assertTrue(ClassicAodOverlayPolicy.shouldAttachStandaloneAodHost(true, true,
+                ClassicAodOverlayPolicy.resolveEarlyEntryController(null, false, null), true));
+
+        String host = source("PixelStandaloneAodHostController");
+        int prepare = host.indexOf("private static void prepareEarlyEntry(");
+        int begin = host.indexOf("private static void beginEarlyEntry(");
+        int end = host.indexOf("private static boolean shouldAttachEarlyEntryHost(");
+        assertTrue(prepare >= 0 && begin > prepare && end > begin);
+        assertTrue(host.substring(prepare, begin).contains("!shouldAttachEarlyEntryHost("));
+        assertTrue(host.substring(begin, end).contains("!shouldAttachEarlyEntryHost("));
+    }
+
+    @Test
+    public void coloredAppIconsBypassTheMonochromeMask() throws Exception {
+        String host = source("PixelClockHostView");
+        int start = host.indexOf("void setNotificationIcons(");
+        int bypass = host.indexOf("icon instanceof AppColorIconDrawable", start);
+        assertTrue(bypass > start);
+        assertTrue(bypass < host.indexOf("PixelPeekIconClassifier.classifyDrawable(icon)", start));
+        assertTrue(host.contains("coloredIcons == lastColoredNotificationIcons"));
+        // A reused ImageView must drop its old tint before the next icon is bound and classified.
+        assertTrue(host.indexOf("iconView.clearColorFilter();", start)
+                < host.indexOf("iconView.setImageDrawable(icon);", start));
+        // The snapshot cache rasterizes icons, which would drop the mark.
+        assertTrue(source("PixelAodClockView").contains("drawable instanceof AppColorIconDrawable"));
     }
 
     @Test

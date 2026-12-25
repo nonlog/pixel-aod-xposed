@@ -32,6 +32,7 @@ public final class PixelAodSettingsSchema {
     public static final String KEY_FLASHLIGHT_SMARTSPACE = "flashlight_smartspace";
     public static final String KEY_AOD_LIVE_UPDATES = "aod_live_updates";
     public static final String KEY_NOTIFICATION_ICONS = "notification_icons";
+    public static final String KEY_COLORED_NOTIFICATION_ICONS = "colored_notification_icons";
     public static final String KEY_NOTIFICATION_OVERFLOW_STYLE = "notification_overflow_style";
     public static final String NOTIFICATION_OVERFLOW_STYLE_PLUS_COUNT = "plus_count";
     public static final String NOTIFICATION_OVERFLOW_STYLE_DOT = "dot";
@@ -110,6 +111,8 @@ public final class PixelAodSettingsSchema {
             booleanSpec(KEY_AOD_LIVE_UPDATES, false, false);
     public static final SettingSpec NOTIFICATION_ICONS =
             alwaysEnabledBooleanSpec(KEY_NOTIFICATION_ICONS);
+    public static final SettingSpec COLORED_NOTIFICATION_ICONS =
+            booleanSpec(KEY_COLORED_NOTIFICATION_ICONS, false, false);
     public static final SettingSpec NOTIFICATION_OVERFLOW_STYLE = stringSpec(
             KEY_NOTIFICATION_OVERFLOW_STYLE, NOTIFICATION_OVERFLOW_STYLE_PLUS_COUNT, false);
     public static final SettingSpec PIXEL_NOTIFICATION_PEEK =

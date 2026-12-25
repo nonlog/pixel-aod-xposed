@@ -257,6 +257,11 @@ private fun SettingsContent(
             )
         )
     }
+    val coloredNotificationIcons = remember {
+        mutableStateOf(
+            prefs.schemaBoolean(PixelAodSettings.KEY_COLORED_NOTIFICATION_ICONS, false)
+        )
+    }
     val aodLiveUpdates = remember {
         mutableStateOf(
             prefs.schemaBoolean(PixelAodSettings.KEY_AOD_LIVE_UPDATES, false)
@@ -620,6 +625,9 @@ private fun SettingsContent(
                 val psNotifDefault = PixelAodSettings.defaultBoolean(
                     PixelAodSettings.KEY_POWER_SAVING_NOTIFICATION_AOD, true
                 )
+                val coloredIconsDefault = PixelAodSettings.defaultBoolean(
+                    PixelAodSettings.KEY_COLORED_NOTIFICATION_ICONS, false
+                )
                 val liveUpdatesDefault = PixelAodSettings.defaultBoolean(
                     PixelAodSettings.KEY_AOD_LIVE_UPDATES, false
                 )
@@ -629,12 +637,14 @@ private fun SettingsContent(
                 pixelNotificationPeek.value = peekDefault
                 peekStyle.value = peekStyleDefault
                 notificationOverflowStyle.value = overflowDefault
+                coloredNotificationIcons.value = coloredIconsDefault
                 aodLiveUpdates.value = liveUpdatesDefault
                 powerSavingNotificationAod.value = psNotifDefault
                 powerSavingChargingAod.value = psChargeDefault
                 updateModuleBooleanSetting(context, PixelAodSettings.KEY_PIXEL_NOTIFICATION_PEEK, peekDefault)
                 updateModuleStringSetting(context, PixelAodSettings.KEY_PEEK_STYLE, peekStyleDefault)
                 updateModuleStringSetting(context, PixelAodSettings.KEY_NOTIFICATION_OVERFLOW_STYLE, overflowDefault)
+                updateModuleBooleanSetting(context, PixelAodSettings.KEY_COLORED_NOTIFICATION_ICONS, coloredIconsDefault)
                 updateModuleBooleanSetting(context, PixelAodSettings.KEY_AOD_LIVE_UPDATES, liveUpdatesDefault)
                 updateModuleBooleanSetting(context, PixelAodSettings.KEY_POWER_SAVING_NOTIFICATION_AOD, psNotifDefault)
                 updateModuleBooleanSetting(context, PixelAodSettings.KEY_POWER_SAVING_CHARGING_AOD, psChargeDefault)
@@ -1014,6 +1024,18 @@ private fun SettingsContent(
                         enabled = pixelNotificationPeek.value
                     ) {
                         showPeekStyleDialog = true
+                    }
+                    PixelAodToggleRow(
+                        icon = Icons.Outlined.Notifications,
+                        title = stringResource(R.string.title_colored_notification_icons),
+                        subtitle = stringResource(R.string.desc_colored_notification_icons),
+                        checked = coloredNotificationIcons.value,
+                        showDivider = true
+                    ) {
+                        coloredNotificationIcons.value = it
+                        updateModuleBooleanSetting(
+                            context, PixelAodSettings.KEY_COLORED_NOTIFICATION_ICONS, it
+                        )
                     }
                     PixelAodChoiceRow(
                         icon = Icons.Outlined.Notifications,

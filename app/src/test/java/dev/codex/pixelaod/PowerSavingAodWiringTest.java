@@ -200,4 +200,24 @@ public class PowerSavingAodWiringTest {
         assertTrue(modulePolicy.contains("nativePeekContinuous"));
         assertTrue(modulePolicy.contains("continuous-native-aod-native-peek"));
     }
+
+    @Test
+    public void oxygenOs1605AodRecordCarriesChargingHoldAndLifecycle() throws Exception {
+        String controller = source("PowerSavingAodController");
+        String inlined = section(controller, "private static void hookInlinedUpdateBudget",
+                "private static void registerBatteryReceiver");
+        assertTrue(inlined.contains("\"needUpdateClock\""));
+        assertTrue(inlined.contains("\"setShowClockFromAwake\", true"));
+        assertTrue(inlined.contains("\"setShowClockFromAwake\", false"));
+
+        String hook = source("PixelAodHook");
+        String observers = section(hook, "static void hookOplusEnergySavingHideObservers",
+                "private static boolean hookEnergySavingHideMethods");
+        assertTrue(observers.contains("AOD_RECORD,"));
+        String lifecycle = section(hook, "static void hookAodRecord(",
+                "private static boolean hookAodRecordDispatch(");
+        assertTrue(lifecycle.contains("\"onDreamingStarted\", 1, boolean.class"));
+        assertTrue(lifecycle.contains("\"onDreamingStopped\", 2"));
+        assertTrue(lifecycle.contains("\"onDestroy\", 3"));
+    }
 }

@@ -123,6 +123,18 @@ final class PixelClockPluginHostController {
         return hooksInstalled;
     }
 
+    /** Scene currently drawn by the lockscreen clock, or null when no host is attached. */
+    static PixelClockPresentationModel.Scene currentVisualScene() {
+        for (HostRecord record : snapshotRecords()) {
+            if (record.host.getParent() == record.root
+                    && PrimaryDisplayPolicy.isPrimary(record.root)
+                    && record.host.presentation() != null) {
+                return record.host.presentation().visualScene();
+            }
+        }
+        return null;
+    }
+
     static boolean hasValidatedHost() {
         for (HostRecord record : snapshotRecords()) {
             if (record.host.getParent() == record.root) {

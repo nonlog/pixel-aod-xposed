@@ -2297,6 +2297,25 @@ public final class PixelAodClockView extends FrameLayout {
                 nativeAod.displayMode, nativeAod.configuredEligible, true);
     }
 
+    /** The lockscreen is falling asleep into a native AOD that is configured to appear now. */
+    static boolean shouldPrepareLockscreenAodEntry(Context context, String source) {
+        if (context == null) {
+            return false;
+        }
+        NativeAodAvailabilityAdapter.Decision nativeAod =
+                NativeAodAvailabilityAdapter.read(context, true);
+        VendorAmbientSuppressionCapabilities.Snapshot suppression =
+                PixelAodRuntimeState.vendorAmbientSuppressionSnapshot();
+        return AodEntryHandoffPolicy.shouldPrepareEarlyEntry(
+                PixelAodSettings.getBoolean(context, PixelAodSettings.KEY_MODULE_ENABLED, true),
+                PixelAodSettings.getBoolean(context, PixelAodSettings.KEY_CUSTOM_AOD, true),
+                wasScreenOffFromInteractiveLockscreen(), isDeviceInteractive(context),
+                isPocketGuardActive(), nativeAod.configuredEligible,
+                nativeAod.scheduleWindowEligible,
+                !suppression.baseAodDenied() && isPowerPolicyAllowingAod(
+                        context, source, ensureAodTrace(source), false));
+    }
+
     static boolean shouldKeepPowerSavingAodVisibleForCharging(Context context, String source) {
         if (context == null) return false;
         boolean requested = isPowerSavingChargingAodRequested(context);
@@ -6310,6 +6329,23 @@ public final class PixelAodClockView extends FrameLayout {
         }
     }
 
+    /** Launcher icons carry transparent padding that would shrink them next to small icons. */
+    private static Drawable trimIconPadding(Context context, Drawable icon) {
+        final int size = 144;
+        Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        icon.setBounds(0, 0, size, size);
+        icon.draw(new Canvas(bitmap));
+        int[] pixels = new int[size * size];
+        bitmap.getPixels(pixels, 0, size, 0, 0, size, size);
+        int inset = SystemNotificationIconPolicy.uniformTransparentInset(pixels, size);
+        Bitmap trimmed = inset <= 0 ? bitmap : Bitmap.createBitmap(
+                bitmap, inset, inset, size - 2 * inset, size - 2 * inset);
+        if (trimmed != bitmap) {
+            bitmap.recycle();
+        }
+        return new AppColorIconDrawable(context.getResources(), trimmed);
+    }
+
     static Drawable loadSmallIconDrawable(Context context, StatusBarNotification sbn) {
         if (context == null || sbn == null) {
             return null;
@@ -6322,7 +6358,9 @@ public final class PixelAodClockView extends FrameLayout {
             return loadSmallIconDrawableUncached(context, sbn);
         }
         Configuration configuration = context.getResources().getConfiguration();
-        int tintColor = resolveMaterialInfoColor(context);
+        int infoColor = resolveMaterialInfoColor(context);
+        // The color mode changes the pixels, so it has to be part of the cache variant.
+        int tintColor = useColoredNotificationIcons(context) ? ~infoColor : infoColor;
         Drawable.ConstantState cachedState = NOTIFICATION_ICON_SNAPSHOT_CACHE.get(
                 sbn.getKey(), sbn, cacheToken, configuration, tintColor);
         if (cachedState != null) {
@@ -6340,6 +6378,22 @@ public final class PixelAodClockView extends FrameLayout {
                     snapshotState);
         }
         return resolved;
+    }
+
+    private static boolean useColoredNotificationIcons(Context context) {
+        return PixelAodSettings.getBoolean(context,
+                PixelAodSettings.KEY_COLORED_NOTIFICATION_ICONS, false);
+    }
+
+    private static int resolveSystemAccentColor(Context context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                return context.getColor(android.R.color.system_accent1_100);
+            } catch (Throwable ignored) {
+                // Fall through to the neutral information color.
+            }
+        }
+        return resolveMaterialInfoColor(context);
     }
 
     private static Drawable loadSmallIconDrawableUncached(Context context, StatusBarNotification sbn) {
@@ -6416,6 +6470,23 @@ public final class PixelAodClockView extends FrameLayout {
                 mutated.setTintMode(PorterDuff.Mode.SRC_IN);
                 logNotificationIconChoice(sbn.getPackageName(), "system-smallIcon");
                 return mutated;
+            }
+            boolean coloredIcons = useColoredNotificationIcons(context);
+            if (smallIconUsable && SystemNotificationIconPolicy.isPlatformTemplateIcon(
+                    sbn.getPackageName(), resourceName)) {
+                Drawable mutated = drawable.mutate();
+                mutated.setTint(coloredIcons
+                        ? resolveSystemAccentColor(context) : resolveMaterialInfoColor(context));
+                mutated.setTintMode(PorterDuff.Mode.SRC_IN);
+                logNotificationIconChoice(sbn.getPackageName(), "platform-template-icon");
+                return mutated;
+            }
+            if (coloredIcons) {
+                Drawable appIcon = loadApplicationColorIcon(context, sbn.getPackageName());
+                if (appIcon != null) {
+                    logNotificationIconChoice(sbn.getPackageName(), "app-color-icon");
+                    return trimIconPadding(context, appIcon);
+                }
             }
             PixelPeekIconClassifier.Classification smallIconClass =
                     PixelPeekIconClassifier.classifyDrawable(drawable);
@@ -6507,6 +6578,9 @@ public final class PixelAodClockView extends FrameLayout {
             Context context, Drawable drawable) {
         if (context == null || drawable == null) {
             return null;
+        }
+        if (drawable instanceof AppColorIconDrawable) {
+            return ((AppColorIconDrawable) drawable).snapshotState();
         }
         Rect originalBounds = new Rect(drawable.getBounds());
         int width = drawable.getIntrinsicWidth();

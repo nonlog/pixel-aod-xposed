@@ -1,6 +1,13 @@
 # Changelog
 
 ## [Unreleased]
+### Bug Fixes
+- Fixed the Pixel AOD session never starting and **Keep AOD while charging** having no effect on OxygenOS 16.0.5, where `AodRecord` has no `dispatch(event)` and `AodUpdateManager#isDisplayModeAllowUpdateClock()` is inlined into `AodRecord#needUpdateClock()`.
+- Fixed the clock disappearing for about one second between the lockscreen and AOD on OxygenOS 16.0.5: the Pixel clock now morphs straight into AOD, without the vendor's panel OFF pulse and black mask in between.
+- Fixed colored notification icons turning solid white on AOD when they reused the slot of a white icon.
+
+### Improvements
+- Added an optional **Colored Notification Icons** setting (off by default) that shows full-color app icons on AOD, and tinted Android/SystemUI status icons as templates so their placeholder colors are never shown.
 
 ## [0.1.81] - 2026-12-24
 ### Bug Fixes

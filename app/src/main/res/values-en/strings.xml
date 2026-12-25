@@ -79,6 +79,8 @@
     <string name="desc_peek_style">Choose Material 3 rounded card or Classic pure-black text</string>
     <string name="peek_style_material3">Material 3 Card</string>
     <string name="peek_style_classic">Classic Pure-Black</string>
+    <string name="title_colored_notification_icons">Colored Notification Icons</string>
+    <string name="desc_colored_notification_icons">Show full-color app icons on AOD instead of Pixel-style monochrome icons</string>
     <string name="title_notification_overflow_style">Notification Overflow Style</string>
     <string name="desc_notification_overflow_style">How extra AOD notification icons are collapsed</string>
     <string name="notification_overflow_plus_count">5 icons + count (+N)</string>

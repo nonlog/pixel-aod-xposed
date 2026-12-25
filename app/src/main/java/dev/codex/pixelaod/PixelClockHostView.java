@@ -242,6 +242,7 @@ final class PixelClockHostView extends FrameLayout {
     private PixelClockNotificationOverflowPolicy.Style lastNotificationOverflowStyle;
     private boolean lastNotificationClassicStyle;
     private int lastNotificationClassicTint = Integer.MIN_VALUE;
+    private boolean lastColoredNotificationIcons;
     private boolean notificationIconsBound;
     private CharSequence lastMediaTitle;
     private CharSequence lastMediaArtist;
@@ -1754,7 +1755,10 @@ final class PixelClockHostView extends FrameLayout {
         boolean classicStyle = isClassicClockStyle();
         int classicTint = classicStyle
                 ? PixelAodTypography.resolveMaterialInfoColor(getContext()) : Color.WHITE;
+        boolean coloredIcons = PixelAodSettings.getBoolean(getContext(),
+                PixelAodSettings.KEY_COLORED_NOTIFICATION_ICONS, false);
         if (notificationIconsBound
+                && coloredIcons == lastColoredNotificationIcons
                 && overflowStyle == lastNotificationOverflowStyle
                 && classicStyle == lastNotificationClassicStyle
                 && classicTint == lastNotificationClassicTint
@@ -1765,6 +1769,7 @@ final class PixelClockHostView extends FrameLayout {
         lastNotificationOverflowStyle = overflowStyle;
         lastNotificationClassicStyle = classicStyle;
         lastNotificationClassicTint = classicTint;
+        lastColoredNotificationIcons = coloredIcons;
         notificationIconsBound = true;
         int totalCount = lastNotificationIcons.size();
         PixelClockNotificationOverflowPolicy.Plan plan =
@@ -1789,7 +1794,14 @@ final class PixelClockHostView extends FrameLayout {
             }
             ImageView iconView = (ImageView) child;
             Drawable icon = iconIndex < count ? lastNotificationIcons.get(iconIndex) : null;
+            // A reused view would stamp its previous tint onto the new icon before it is classified.
+            iconView.clearColorFilter();
             iconView.setImageDrawable(icon);
+            if (icon instanceof AppColorIconDrawable) {
+                iconView.setVisibility(VISIBLE);
+                iconIndex++;
+                continue;
+            }
             PixelPeekIconClassifier.Classification iconClass = icon != null
                     ? PixelPeekIconClassifier.classifyDrawable(icon)
                     : PixelPeekIconClassifier.Classification.BLANK;
@@ -4318,9 +4330,12 @@ final class PixelClockHostView extends FrameLayout {
         String overflowStyle = PixelAodSettings.getString(getContext(),
                 PixelAodSettings.KEY_NOTIFICATION_OVERFLOW_STYLE,
                 PixelAodSettings.NOTIFICATION_OVERFLOW_STYLE_PLUS_COUNT);
+        boolean coloredIcons = PixelAodSettings.getBoolean(getContext(),
+                PixelAodSettings.KEY_COLORED_NOTIFICATION_ICONS, false);
         String signature = clockStyle + "|" + largeVar + "|" + smallVar + "|" + aodLargeVar + "|"
                 + aodSmallVar + "|" + colorMode + "|" + notificationGapDp + "|"
-                + burnInDisabled + "|" + raiseLockscreenNotifications + "|" + overflowStyle;
+                + burnInDisabled + "|" + raiseLockscreenNotifications + "|" + overflowStyle
+                + "|" + coloredIcons;
         refreshBatteryText();
         if (signature.equals(lastStyleSettingsSignature)) {
             return;

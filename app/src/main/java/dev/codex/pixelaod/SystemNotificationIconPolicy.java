@@ -17,6 +17,18 @@ final class SystemNotificationIconPolicy {
         return OPLUS_OTA_PACKAGE.equals(packageName);
     }
 
+    /**
+     * Framework and SystemUI status glyphs are alpha templates; their RGB channels may hold
+     * placeholder colors (for example magenta) that must never be shown.
+     */
+    static boolean isPlatformTemplateIcon(String packageName, String resourceName) {
+        if (!"android".equals(packageName) && !SYSTEMUI_PACKAGE.equals(packageName)) {
+            return false;
+        }
+        String resource = normalize(resourceName);
+        return resource.startsWith("android:") || resource.startsWith(SYSTEMUI_PACKAGE + ":");
+    }
+
     static boolean isPhoneServicesPackage(String packageName) {
         return PHONE_SERVICES_PACKAGE.equals(packageName);
     }
@@ -58,5 +70,22 @@ final class SystemNotificationIconPolicy {
 
     private static String normalize(String value) {
         return value == null ? "" : value.toLowerCase(Locale.US);
+    }
+
+    /**
+     * Largest inset that can be cut from every side of a square ARGB icon without touching a
+     * visible pixel; faint shadow pixels do not count. Zero for an empty icon.
+     */
+    static int uniformTransparentInset(int[] argb, int size) {
+        int inset = size;
+        for (int y = 0; y < size; y++) {
+            for (int x = 0; x < size; x++) {
+                if ((argb[y * size + x] >>> 24) >= 128) {
+                    inset = Math.min(inset, Math.min(Math.min(x, y),
+                            Math.min(size - 1 - x, size - 1 - y)));
+                }
+            }
+        }
+        return inset == size ? 0 : inset;
     }
 }

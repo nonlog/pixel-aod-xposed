@@ -15,6 +15,7 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.Icon;
 import android.hardware.SensorEvent;
 import android.hardware.camera2.CameraManager;
+import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -276,6 +277,8 @@ final class PixelAodHook {
     private static volatile String lastNativeAodTickStockSuppressionTrace;
     private static volatile WeakReference<Object> lastDreamService = new WeakReference<>(null);
     private static volatile boolean dozeSuspendHeldForPeek;
+    private static volatile boolean entryPanelOffPending;
+    private static volatile boolean replayingEntryPanelOff;
 
     private PixelAodHook() {
     }
@@ -2217,8 +2220,19 @@ final class PixelAodHook {
             int dispatchHooks = 0;
             dispatchHooks += hookAodRecordDispatch(recordClass, int.class) ? 1 : 0;
             dispatchHooks += hookAodRecordDispatch(recordClass, int.class, Object.class) ? 1 : 0;
-            PixelAodLog.log("hooked " + AOD_RECORD
-                    + " dispatch lifecycle hooks=" + dispatchHooks);
+            int directHooks = 0;
+            if (dispatchHooks == 0) {
+                // OxygenOS 16.0.5 AodRecord has no dispatch(event): the doze service calls the
+                // concrete dream callbacks. Without them no vendor ambient session ever starts.
+                directHooks += hookAodRecordDreamCallback(
+                        recordClass, "onDreamingStarted", 1, boolean.class) ? 1 : 0;
+                directHooks += hookAodRecordDreamCallback(
+                        recordClass, "onDreamingStopped", 2) ? 1 : 0;
+                directHooks += hookAodRecordDreamCallback(recordClass, "onDestroy", 3) ? 1 : 0;
+            }
+            PixelAodLog.i("hooked " + AOD_RECORD
+                    + " dispatch lifecycle hooks=" + dispatchHooks
+                    + " direct lifecycle hooks=" + directHooks);
         } catch (Throwable t) {
             PixelAodLog.log("failed to hook AodRecord lifecycle", t);
         }
@@ -2239,9 +2253,35 @@ final class PixelAodHook {
             });
             PixelAodLog.log("hooked AodRecord lifecycle dispatch " + methodSignature(method));
             return true;
+        } catch (NoSuchMethodException absent) {
+            PixelAodLog.log("AodRecord lifecycle dispatch absent "
+                    + java.util.Arrays.toString(parameterTypes));
+            return false;
         } catch (Throwable t) {
             PixelAodLog.log("failed to hook AodRecord lifecycle dispatch "
                     + java.util.Arrays.toString(parameterTypes), t);
+            return false;
+        }
+    }
+
+    private static boolean hookAodRecordDreamCallback(Class<?> recordClass, String methodName,
+            int event, Class<?>... parameterTypes) {
+        try {
+            Method method = ModernHookBridge.findMethod(recordClass, methodName, parameterTypes);
+            ModernHookBridge.hookAfter(method, param -> {
+                // onDreamingStarted(true) only re-shows the window of an already running dream.
+                if (param.args != null && param.args.length > 0
+                        && Boolean.TRUE.equals(param.args[0])) {
+                    return;
+                }
+                handleAodRecordLifecycleEvent(event, "AodRecord#" + methodSignature(method));
+            });
+            return true;
+        } catch (NoSuchMethodException absent) {
+            PixelAodLog.log("AodRecord dream callback absent " + methodName);
+            return false;
+        } catch (Throwable t) {
+            PixelAodLog.log("failed to hook AodRecord dream callback " + methodName, t);
             return false;
         }
     }
@@ -2316,6 +2356,8 @@ final class PixelAodHook {
 
     static void hookOplusEnergySavingHideObservers(ClassLoader classLoader) {
         String[] controllerClasses = {
+                // OxygenOS 16.0.5: AodRecord itself implements IAodDisplayStateChange.
+                AOD_RECORD,
                 "com.oplus.systemui.aod.controller.BaseAodClockLayoutController",
                 "com.oplus.systemui.aod.controller.PanoramicAodController",
                 "com.oplus.systemui.aod.controller.ZenAodController"
@@ -3084,6 +3126,13 @@ final class PixelAodHook {
                     lastDreamService = new WeakReference<>(param.thisObject);
                 }
                 int requestedState = (Integer) param.args[0];
+                if (requestedState != Display.STATE_OFF) {
+                    entryPanelOffPending = false;
+                } else if (param.thisObject instanceof DreamService
+                        && skipEntryPanelOff((DreamService) param.thisObject)) {
+                    param.setResult(null);
+                    return;
+                }
                 if (requestedState == Display.STATE_DOZE_SUSPEND
                         && PowerSavingAodPolicy.shouldHoldDozeActiveForPeek(
                                 true, PixelPeekNotificationController.hasVisiblePixelPeekOverlay())) {
@@ -3135,6 +3184,47 @@ final class PixelAodHook {
             PixelAodLog.log("failed to hook DreamService#setDozeScreenState lifecycle observer",
                     t);
         }
+    }
+
+    /**
+     * The vendor pulses OFF right before DOZE when it opens a classic AOD. While the Pixel host is
+     * already drawing the AOD clock that pulse is only a black flash, so go straight to DOZE. The
+     * request is replayed if DOZE does not follow, keeping the vendor's terminal state.
+     */
+    private static boolean skipEntryPanelOff(DreamService dream) {
+        if (replayingEntryPanelOff) {
+            return false;
+        }
+        DisplayManager displays = dream.getSystemService(DisplayManager.class);
+        Display display = displays != null ? displays.getDisplay(Display.DEFAULT_DISPLAY) : null;
+        if (!AodEntryHandoffPolicy.shouldSkipPanelOff(
+                PixelStandaloneAodHostController.isEarlyEntryActive(),
+                display != null && display.getState() == Display.STATE_ON,
+                entryPanelOffPending)) {
+            entryPanelOffPending = false;
+            return false;
+        }
+        entryPanelOffPending = true;
+        MAIN.postDelayed(() -> {
+            if (!AodEntryHandoffPolicy.shouldReplayPanelOff(entryPanelOffPending,
+                    PixelAodClockView.isDeviceInteractive(dream))) {
+                entryPanelOffPending = false;
+                return;
+            }
+            entryPanelOffPending = false;
+            replayingEntryPanelOff = true;
+            try {
+                ModernHookBridge.findMethod(DreamService.class, "setDozeScreenState", int.class)
+                        .invoke(dream, Display.STATE_OFF);
+                PixelAodLog.i("replayed vendor AOD entry panel OFF: DOZE did not follow");
+            } catch (Throwable t) {
+                PixelAodLog.log("failed to replay vendor AOD entry panel OFF", t);
+            } finally {
+                replayingEntryPanelOff = false;
+            }
+        }, AodEntryHandoffPolicy.PANEL_OFF_REPLAY_MILLIS);
+        PixelAodLog.i("skipped vendor AOD entry panel OFF pulse");
+        return true;
     }
 
     static void releaseDozeSuspendHoldAfterPeek(String source) {
