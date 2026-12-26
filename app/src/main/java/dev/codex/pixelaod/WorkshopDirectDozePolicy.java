@@ -18,6 +18,7 @@ final class WorkshopDirectDozePolicy {
     static final long FORCE_OFF_FALLBACK_MILLIS = 1_200L;
     static final long ENERGY_SAVING_HOLD_ON_MAX_MILLIS = 12_000L;
     static final long CONTINUOUS_HOLD_GUARD_POLL_MILLIS = 30_000L;
+    static final long CONTINUOUS_HIDE_PULSE_WINDOW_MILLIS = 1_500L;
     static final long POST_TERMINAL_OFF_STALE_DOZE_WINDOW_MILLIS = 600L;
     static final int LOW_BATTERY_HOLD_MIN_PERCENT = 10;
 
@@ -99,17 +100,39 @@ final class WorkshopDirectDozePolicy {
                 || chargingContinuousHold;
     }
 
+    static boolean isWithinContinuousHidePulseWindow(long pulseAtMillis, long nowMillis) {
+        return pulseAtMillis > 0L
+                && nowMillis >= pulseAtMillis
+                && (nowMillis - pulseAtMillis) < CONTINUOUS_HIDE_PULSE_WINDOW_MILLIS;
+    }
+
+    static boolean shouldTreatNotifyHideAsNonTerminalContinuousPulse(
+            String nativeDisplayMode, boolean plugged, int batteryPercent,
+            boolean interactive, boolean proximityBlocked,
+            boolean nativeAodEligible, boolean ambientDenied) {
+        return isContinuousDisplayMode(nativeDisplayMode)
+                && !interactive && !proximityBlocked && nativeAodEligible && !ambientDenied
+                && !isLowBatteryUnplugged(plugged, batteryPercent);
+    }
+
     static boolean shouldKeepStateOnInsteadOfVendorOff(boolean workshopStateOnHoldActive,
             boolean shouldKeepNativeDozeAlive, boolean moduleEnabled, boolean customAodEnabled,
             String nativeDisplayMode, boolean plugged, boolean chargingContinuousHold,
             int batteryPercent, boolean interactive, boolean proximityBlocked,
-            boolean nativeAodEligible, boolean ambientDenied) {
-        return workshopStateOnHoldActive && shouldKeepNativeDozeAlive
-                && moduleEnabled && customAodEnabled
-                && !interactive && !proximityBlocked && nativeAodEligible && !ambientDenied
-                && !isLowBatteryUnplugged(plugged, batteryPercent)
+            boolean nativeAodEligible, boolean ambientDenied,
+            long continuousHidePulseAtMillis, long nowMillis) {
+        if (!workshopStateOnHoldActive || !moduleEnabled || !customAodEnabled
+                || interactive || proximityBlocked || !nativeAodEligible || ambientDenied
+                || isLowBatteryUnplugged(plugged, batteryPercent)) {
+            return false;
+        }
+        if (shouldKeepNativeDozeAlive
                 && (chargingContinuousHold
-                        || PowerSavingAodPolicy.isEnergySavingMode(nativeDisplayMode));
+                        || PowerSavingAodPolicy.isEnergySavingMode(nativeDisplayMode))) {
+            return true;
+        }
+        return isContinuousDisplayMode(nativeDisplayMode)
+                && isWithinContinuousHidePulseWindow(continuousHidePulseAtMillis, nowMillis);
     }
 
     static int releaseStateForContinuousHoldExit(boolean nativeAodEligible,

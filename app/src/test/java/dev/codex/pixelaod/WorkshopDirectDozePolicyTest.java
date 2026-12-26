@@ -190,25 +190,56 @@ public class WorkshopDirectDozePolicyTest {
     }
 
     @Test
-    public void keepsStateOnAcrossVendorOffOnlyForChargingOrBriefHoldAndRespectsExitGuards() {
+    public void keepsStateOnAcrossVendorOffOnlyForChargingBriefOrContinuousNotifyHidePulse() {
+        long pulseAt = 50_000L;
         assertTrue(WorkshopDirectDozePolicy.shouldKeepStateOnInsteadOfVendorOff(
                 true, true, true, true, MODE_ENERGY,
-                true, true, 50, false, false, true, false));
+                true, true, 50, false, false, true, false, 0L, pulseAt));
+        assertTrue(WorkshopDirectDozePolicy.shouldKeepStateOnInsteadOfVendorOff(
+                true, false, true, true, MODE_ALL_DAY,
+                false, false, 50, false, false, true, false, pulseAt, pulseAt + 10L));
+        assertTrue(WorkshopDirectDozePolicy.shouldKeepStateOnInsteadOfVendorOff(
+                true, false, true, true, MODE_SCHEDULED,
+                false, false, 50, false, false, true, false, pulseAt, pulseAt + 1_499L));
+        assertFalse(WorkshopDirectDozePolicy.shouldKeepStateOnInsteadOfVendorOff(
+                true, false, true, true, MODE_ALL_DAY,
+                false, false, 50, false, false, true, false, 0L, pulseAt));
+        assertFalse(WorkshopDirectDozePolicy.shouldKeepStateOnInsteadOfVendorOff(
+                true, false, true, true, MODE_ALL_DAY,
+                false, false, 50, false, false, true, false, pulseAt, pulseAt + 1_500L));
+        assertFalse(WorkshopDirectDozePolicy.shouldKeepStateOnInsteadOfVendorOff(
+                true, false, true, true, MODE_ALL_DAY,
+                false, false, 50, false, true, true, false, pulseAt, pulseAt + 10L));
+        assertFalse(WorkshopDirectDozePolicy.shouldKeepStateOnInsteadOfVendorOff(
+                true, false, true, true, MODE_ALL_DAY,
+                false, false, 8, false, false, true, false, pulseAt, pulseAt + 10L));
         assertFalse(WorkshopDirectDozePolicy.shouldKeepStateOnInsteadOfVendorOff(
                 false, true, true, true, MODE_ENERGY,
-                true, true, 50, false, false, true, false));
+                true, true, 50, false, false, true, false, 0L, pulseAt));
         assertFalse(WorkshopDirectDozePolicy.shouldKeepStateOnInsteadOfVendorOff(
                 true, false, true, true, MODE_ENERGY,
-                false, false, 50, false, false, true, false));
+                false, false, 50, false, false, true, false, pulseAt, pulseAt + 10L));
         assertFalse(WorkshopDirectDozePolicy.shouldKeepStateOnInsteadOfVendorOff(
                 true, true, true, true, MODE_ENERGY,
-                true, true, 50, false, true, true, false));
+                true, true, 50, false, true, true, false, 0L, pulseAt));
         assertFalse(WorkshopDirectDozePolicy.shouldKeepStateOnInsteadOfVendorOff(
                 true, true, true, true, MODE_SCHEDULED,
-                false, false, 50, false, false, false, false));
+                false, false, 50, false, false, false, false, pulseAt, pulseAt + 10L));
         assertFalse(WorkshopDirectDozePolicy.shouldKeepStateOnInsteadOfVendorOff(
                 true, true, true, true, MODE_ENERGY,
-                false, false, 8, false, false, true, false));
+                false, false, 8, false, false, true, false, 0L, pulseAt));
+        assertTrue(WorkshopDirectDozePolicy.shouldTreatNotifyHideAsNonTerminalContinuousPulse(
+                MODE_ALL_DAY, false, 50, false, false, true, false));
+        assertTrue(WorkshopDirectDozePolicy.shouldTreatNotifyHideAsNonTerminalContinuousPulse(
+                MODE_SCHEDULED, false, 50, false, false, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldTreatNotifyHideAsNonTerminalContinuousPulse(
+                MODE_ENERGY, false, 50, false, false, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldTreatNotifyHideAsNonTerminalContinuousPulse(
+                MODE_ALL_DAY, false, 8, false, false, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldTreatNotifyHideAsNonTerminalContinuousPulse(
+                MODE_ALL_DAY, false, 50, false, true, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldTreatNotifyHideAsNonTerminalContinuousPulse(
+                MODE_SCHEDULED, false, 50, false, false, false, false));
         assertEquals(Display.STATE_OFF, WorkshopDirectDozePolicy.releaseStateForContinuousHoldExit(
                 false, false, false, Display.STATE_DOZE_SUSPEND));
         assertEquals(Display.STATE_OFF, WorkshopDirectDozePolicy.releaseStateForContinuousHoldExit(

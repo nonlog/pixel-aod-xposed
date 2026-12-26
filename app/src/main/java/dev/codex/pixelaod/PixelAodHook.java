@@ -298,6 +298,7 @@ final class PixelAodHook {
     private static volatile int workshopLastVendorLowPowerState = Display.STATE_UNKNOWN;
     private static volatile boolean replayingWorkshopHoldRelease;
     private static volatile long workshopTerminalOffAtUptimeMs;
+    private static volatile long workshopContinuousHidePulseAtUptimeMs;
     private static volatile int workshopTransitSkipLoggedSessionGen;
     private static volatile int workshopHoldGuardGeneration;
 
@@ -2382,6 +2383,7 @@ final class PixelAodHook {
                 AOD_RECORD,
                 "com.oplus.systemui.aod.controller.BaseAodClockLayoutController",
                 "com.oplus.systemui.aod.controller.PanoramicAodController",
+                "com.oplus.systemui.aod.controller.WorkshopAodController",
                 "com.oplus.systemui.aod.controller.ZenAodController"
         };
         boolean hooked = false;
@@ -2433,6 +2435,9 @@ final class PixelAodHook {
                                 + (chargingHold ? "charging" : "notification-peek")
                                 + " source=" + source
                                 + " fingerprintHidden=" + fingerprintHidden);
+                        return;
+                    }
+                    if (maybeMarkWorkshopContinuousNotifyHidePulse(context, source)) {
                         return;
                     }
                     observeOplusEnergySavingHide(context, source);
@@ -3294,16 +3299,44 @@ final class PixelAodHook {
         workshopStateOnHoldBounded = false;
         workshopStateOnHoldTimedOut = false;
         workshopLastVendorLowPowerState = Display.STATE_UNKNOWN;
+        workshopContinuousHidePulseAtUptimeMs = 0L;
         replayingWorkshopHoldRelease = false;
+    }
+
+    private static boolean maybeMarkWorkshopContinuousNotifyHidePulse(
+            Context context, String source) {
+        Context ctx = context != null ? context : systemUiContext;
+        if (ctx == null) {
+            return false;
+        }
+        boolean interactive = PixelAodClockView.isDeviceInteractive(ctx);
+        boolean proximityBlocked = PixelAodClockView.isPocketGuardActive();
+        NativeAodAvailabilityAdapter.Decision nativeAod =
+                NativeAodAvailabilityAdapter.read(ctx, true);
+        boolean nativeAodEligible =
+                nativeAod.configuredEligible && nativeAod.scheduleWindowEligible;
+        boolean ambientDenied =
+                PixelAodRuntimeState.vendorAmbientSuppressionSnapshot().baseAodDenied();
+        boolean plugged = PowerSavingAodController.isPlugged();
+        int batteryPercent = PowerSavingAodController.getBatteryPercent();
+        if (!WorkshopDirectDozePolicy.shouldTreatNotifyHideAsNonTerminalContinuousPulse(
+                nativeAod.displayMode, plugged, batteryPercent, interactive,
+                proximityBlocked, nativeAodEligible, ambientDenied)) {
+            return false;
+        }
+        if (workshopStateOnHoldActive) {
+            workshopContinuousHidePulseAtUptimeMs = SystemClock.uptimeMillis();
+            PixelAodLog.i("marked Workshop continuous-mode notifyHide handoff pulse"
+                    + " source=" + source
+                    + " mode=" + nativeAod.displayMode);
+        }
+        return true;
     }
 
     private static boolean maybeKeepWorkshopStateOnAcrossVendorOff(Context context) {
         OosAodLifecycleAdapter.AodPolicyDecision decision =
                 PixelAodClockView.evaluateAodPolicy(context,
                         "DreamService#setDozeScreenState(OFF)#workshop-hold-check");
-        if (!decision.shouldKeepNativeDozeAlive) {
-            return false;
-        }
         boolean moduleEnabled = PixelAodSettings.getBoolean(
                 context, PixelAodSettings.KEY_MODULE_ENABLED, true);
         boolean customAodEnabled = PixelAodSettings.getBoolean(
@@ -3325,13 +3358,17 @@ final class PixelAodHook {
                 workshopStateOnHoldActive, decision.shouldKeepNativeDozeAlive,
                 moduleEnabled, customAodEnabled, nativeAod.displayMode, plugged,
                 chargingContinuousHold, batteryPercent, interactive, proximityBlocked,
-                nativeAodEligible, ambientDenied)) {
+                nativeAodEligible, ambientDenied,
+                workshopContinuousHidePulseAtUptimeMs, SystemClock.uptimeMillis())) {
             return false;
         }
-        PowerSavingAodController.onNativeDozeScreenOffHeld(
-                "DreamService#setDozeScreenState(OFF)#workshop-hold-on");
-        PixelAodLog.i("kept Workshop STATE_ON across charging/brief screen-off request"
-                + " reason=" + decision.keepNativeDozeReason
+        if (decision.shouldKeepNativeDozeAlive) {
+            PowerSavingAodController.onNativeDozeScreenOffHeld(
+                    "DreamService#setDozeScreenState(OFF)#workshop-hold-on");
+        }
+        PixelAodLog.i("kept Workshop STATE_ON across vendor screen-off request"
+                + " reason=" + (decision.shouldKeepNativeDozeAlive
+                        ? decision.keepNativeDozeReason : "continuous-notify-hide-pulse")
                 + " mode=" + nativeAod.displayMode
                 + " plugged=" + plugged);
         return true;
@@ -3364,6 +3401,9 @@ final class PixelAodHook {
                 workshopStateOnHoldTimedOut, replayingWorkshopHoldRelease)) {
             return false;
         }
+        boolean wasHolding = workshopStateOnHoldActive;
+        int prevVendorState = workshopLastVendorLowPowerState;
+        boolean prevBounded = workshopStateOnHoldBounded;
         workshopLastVendorLowPowerState = requestedState;
         boolean bounded = WorkshopDirectDozePolicy.shouldUseBoundedHoldSafetyCap(
                 nativeAod.displayMode, chargingContinuousHold);
@@ -3373,11 +3413,13 @@ final class PixelAodHook {
         } else if (bounded != workshopStateOnHoldBounded) {
             armWorkshopHoldGuard(dream, bounded);
         }
-        PixelAodLog.i("held DreamService low-power state as ON for Workshop AOD"
-                + " requested=" + requestedState
-                + " mode=" + nativeAod.displayMode
-                + " plugged=" + plugged
-                + " bounded=" + bounded);
+        if (!wasHolding || requestedState != prevVendorState || bounded != prevBounded) {
+            PixelAodLog.i("held DreamService low-power state as ON for Workshop AOD"
+                    + " requested=" + requestedState
+                    + " mode=" + nativeAod.displayMode
+                    + " plugged=" + plugged
+                    + " bounded=" + bounded);
+        }
         return true;
     }
 
