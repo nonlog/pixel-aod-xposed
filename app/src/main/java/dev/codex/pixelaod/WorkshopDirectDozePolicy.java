@@ -13,6 +13,7 @@ final class WorkshopDirectDozePolicy {
     static final String MASK_OFF_IN_ANIM_END_REASON = "onMaskOffForRealAodInAnimationEnd";
     static final String FALLBACK_REPLAY_REASON = "workshopDirectDozeFallback";
     static final String ON_TO_DOZE_SUSPEND_TRANSIT_REASON = "ONToDozeSuspendTransit";
+    static final String FP_FADEOUT_REASON = "FP-FadeOut";
     static final String DISPLAY_MODE_ALL_DAY = "all-day";
     static final String DISPLAY_MODE_SCHEDULED = "scheduled";
     static final long FORCE_OFF_FALLBACK_MILLIS = 1_200L;
@@ -163,6 +164,19 @@ final class WorkshopDirectDozePolicy {
                 && terminalOffAtMillis > 0L
                 && nowMillis >= terminalOffAtMillis
                 && (nowMillis - terminalOffAtMillis) < POST_TERMINAL_OFF_STALE_DOZE_WINDOW_MILLIS;
+    }
+
+    static boolean shouldSkipFpFadeOutOffRequest(String reason, int requestedState,
+            boolean stateOnHoldActive, boolean boundedHold, boolean interactive) {
+        return FP_FADEOUT_REASON.equals(reason)
+                && requestedState == Display.STATE_OFF
+                && stateOnHoldActive && !boundedHold && !interactive;
+    }
+
+    static boolean shouldTreatWorkshopStateOnHoldAsScreenTurnedOff(
+            boolean workshopSessionActive, boolean stateOnHoldActive,
+            boolean dreaming, boolean interactive) {
+        return (workshopSessionActive || stateOnHoldActive) && dreaming && !interactive;
     }
 
     static boolean shouldSkipSmtFpHide(boolean hideInSmt, boolean maskSuppressedInSession,

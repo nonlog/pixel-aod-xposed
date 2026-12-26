@@ -300,6 +300,37 @@ public class WorkshopDirectDozePolicyTest {
     }
 
     @Test
+    public void skipsFpFadeOutOffRequestOnlyDuringContinuousActiveWorkshopHold() {
+        String fpFadeOut = WorkshopDirectDozePolicy.FP_FADEOUT_REASON;
+        assertTrue(WorkshopDirectDozePolicy.shouldSkipFpFadeOutOffRequest(
+                fpFadeOut, Display.STATE_OFF, true, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldSkipFpFadeOutOffRequest(
+                fpFadeOut, Display.STATE_OFF, true, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldSkipFpFadeOutOffRequest(
+                fpFadeOut, Display.STATE_DOZE, true, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldSkipFpFadeOutOffRequest(
+                fpFadeOut, Display.STATE_OFF, false, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldSkipFpFadeOutOffRequest(
+                fpFadeOut, Display.STATE_OFF, true, false, true));
+        assertFalse(WorkshopDirectDozePolicy.shouldSkipFpFadeOutOffRequest(
+                OTHER_REASON, Display.STATE_OFF, true, false, false));
+    }
+
+    @Test
+    public void treatsWorkshopHoldAsScreenTurnedOffOnlyWhileDreamingNonInteractive() {
+        assertTrue(WorkshopDirectDozePolicy.shouldTreatWorkshopStateOnHoldAsScreenTurnedOff(
+                true, false, true, false));
+        assertTrue(WorkshopDirectDozePolicy.shouldTreatWorkshopStateOnHoldAsScreenTurnedOff(
+                false, true, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldTreatWorkshopStateOnHoldAsScreenTurnedOff(
+                false, false, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldTreatWorkshopStateOnHoldAsScreenTurnedOff(
+                true, true, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldTreatWorkshopStateOnHoldAsScreenTurnedOff(
+                true, true, true, true));
+    }
+
+    @Test
     public void skipsSmtFpHideOnlyWhenMaskSuppressedNonInteractiveAndNotBlocked() {
         assertTrue(WorkshopDirectDozePolicy.shouldSkipSmtFpHide(true, true, false, false));
         assertFalse(WorkshopDirectDozePolicy.shouldSkipSmtFpHide(false, true, false, false));

@@ -169,6 +169,10 @@ final class PixelAodHook {
             "com.oplus.systemui.aod.anim.OplusAODMaskAnimController";
     private static final String OPLUS_SMOOTH_TRANSITION_CONTROLLER =
             "com.oplus.systemui.aod.display.SmoothTransitionController";
+    private static final String OPLUS_BASE_FP_CONTROL =
+            "com.oplus.systemui.biometrics.finger.BaseFpControl";
+    private static final String OPLUS_ON_SCREEN_FP_CONTROL =
+            "com.oplus.systemui.biometrics.finger.udfps.OnScreenFpControl";
     private static final String KEYGUARD_SERVICE =
             "com.android.systemui.keyguard.KeyguardService";
     private static final String[] KEYGUARD_SERVICE_BINDER_CLASSES = {
@@ -301,6 +305,9 @@ final class PixelAodHook {
     private static volatile long workshopContinuousHidePulseAtUptimeMs;
     private static volatile int workshopTransitSkipLoggedSessionGen;
     private static volatile int workshopHoldGuardGeneration;
+    private static volatile WeakReference<Object> lastOnScreenFpControl =
+            new WeakReference<>(null);
+    private static volatile int workshopFpSensorTriggeredSessionGen;
 
     private PixelAodHook() {
     }
@@ -2938,7 +2945,10 @@ final class PixelAodHook {
                 Class<?> controllerClass = ModernHookBridge.findClass(className, classLoader);
                 Method notifyWakeUp = ModernHookBridge.findMethod(
                         controllerClass, "notifyWakeUpCallback", int.class);
-                ModernHookBridge.hookBefore(notifyWakeUp, param -> clearWorkshopTerminalOffGuard());
+                ModernHookBridge.hookBefore(notifyWakeUp, param -> {
+                    clearWorkshopTerminalOffGuard();
+                    clearFodNativeTimeoutHide("OplusWakeUpController#notifyWakeUpCallback");
+                });
                 ModernHookBridge.hookAfter(notifyWakeUp, param -> {
                     if (param.args == null || param.args.length == 0
                             || !(param.args[0] instanceof Integer)) {
@@ -3410,6 +3420,7 @@ final class PixelAodHook {
         if (!workshopStateOnHoldActive) {
             workshopStateOnHoldActive = true;
             armWorkshopHoldGuard(dream, bounded);
+            triggerWorkshopFingerprintSensorRegistrationIfNeeded(context);
         } else if (bounded != workshopStateOnHoldBounded) {
             armWorkshopHoldGuard(dream, bounded);
         }
@@ -3614,6 +3625,53 @@ final class PixelAodHook {
         }
     }
 
+    private static boolean readOplusBooleanField(Object receiver, String fieldName,
+            boolean fallback) {
+        if (receiver == null) {
+            return fallback;
+        }
+        try {
+            Object result = ModernHookBridge.getObjectField(receiver, fieldName);
+            return result instanceof Boolean ? (Boolean) result : fallback;
+        } catch (Throwable ignored) {
+            return fallback;
+        }
+    }
+
+    private static void triggerWorkshopFingerprintSensorRegistrationIfNeeded(Context context) {
+        final int sessionGen = workshopSessionGeneration;
+        if (workshopFpSensorTriggeredSessionGen == sessionGen) {
+            return;
+        }
+        final Object fpControl = lastOnScreenFpControl.get();
+        if (fpControl == null) {
+            return;
+        }
+        final Context ctx = context != null ? context : systemUiContext;
+        if (ctx == null || PixelAodClockView.isDeviceInteractive(ctx)) {
+            return;
+        }
+        if (!readOplusBooleanField(fpControl, "isDreamingStart", false)) {
+            return;
+        }
+        workshopFpSensorTriggeredSessionGen = sessionGen;
+        MAIN.post(() -> {
+            if (sessionGen != workshopSessionGeneration
+                    || !workshopStateOnHoldActive
+                    || PixelAodClockView.isDeviceInteractive(ctx)
+                    || !readOplusBooleanField(fpControl, "isDreamingStart", false)) {
+                return;
+            }
+            try {
+                ModernHookBridge.callMethod(fpControl, "registerSensorForAod", false);
+                PixelAodLog.i("registered OPlus FP AOD sensor during Workshop STATE_ON hold");
+            } catch (Throwable t) {
+                PixelAodLog.log(
+                        "failed to register OPlus FP AOD sensor during Workshop STATE_ON hold", t);
+            }
+        });
+    }
+
     private static Context resolveOplusHookContext(Object receiver, View fallbackView) {
         if (receiver != null) {
             try {
@@ -3798,20 +3856,29 @@ final class PixelAodHook {
                             || !(param.args[2] instanceof String)) {
                         return;
                     }
+                    int requestedState = param.args[0] instanceof Integer
+                            ? (Integer) param.args[0] : Display.STATE_UNKNOWN;
                     String reason = (String) param.args[2];
                     Context context = resolveOplusHookContext(param.thisObject, null);
                     boolean interactive = context != null
                             && PixelAodClockView.isDeviceInteractive(context);
-                    if (!WorkshopDirectDozePolicy.shouldSkipOnToDozeSuspendTransit(
+                    if (WorkshopDirectDozePolicy.shouldSkipOnToDozeSuspendTransit(
                             reason, workshopStateOnHoldActive, interactive)) {
+                        param.setResult(null);
+                        int gen = workshopSessionGeneration;
+                        if (workshopTransitSkipLoggedSessionGen != gen) {
+                            workshopTransitSkipLoggedSessionGen = gen;
+                            PixelAodLog.i("skipped OPlus ONToDozeSuspendTransit retry"
+                                    + " during Workshop STATE_ON hold");
+                        }
                         return;
                     }
-                    param.setResult(null);
-                    int gen = workshopSessionGeneration;
-                    if (workshopTransitSkipLoggedSessionGen != gen) {
-                        workshopTransitSkipLoggedSessionGen = gen;
-                        PixelAodLog.i("skipped OPlus ONToDozeSuspendTransit retry"
-                                + " during Workshop STATE_ON hold");
+                    if (WorkshopDirectDozePolicy.shouldSkipFpFadeOutOffRequest(
+                            reason, requestedState, workshopStateOnHoldActive,
+                            workshopStateOnHoldBounded, interactive)) {
+                        param.setResult(null);
+                        PixelAodLog.i("skipped OPlus FP-FadeOut OFF request"
+                                + " during continuous Workshop STATE_ON hold");
                     }
                 }, int.class, int.class, String.class);
                 transitHooked = true;
@@ -3846,12 +3913,49 @@ final class PixelAodHook {
         } catch (Throwable t) {
             PixelAodLog.log("failed to hook SmoothTransitionController#setFpIconVisibilityWhileSmt", t);
         }
+        boolean fpSensorHooked = false;
+        try {
+            Class<?> baseFpControlClass = ModernHookBridge.findClass(
+                    OPLUS_BASE_FP_CONTROL, classLoader);
+            ModernHookBridge.hookAfter(baseFpControlClass, "getScreenTurnedOff", param -> {
+                if (!Boolean.FALSE.equals(param.getResult())) {
+                    return;
+                }
+                Context context = resolveOplusHookContext(param.thisObject, null);
+                boolean interactive = context == null
+                        || PixelAodClockView.isDeviceInteractive(context);
+                boolean dreamingStart = readOplusBooleanField(
+                        param.thisObject, "isDreamingStart", false);
+                if (WorkshopDirectDozePolicy.shouldTreatWorkshopStateOnHoldAsScreenTurnedOff(
+                        isWorkshopSessionActive(), workshopStateOnHoldActive,
+                        dreamingStart, interactive)) {
+                    param.setResult(Boolean.TRUE);
+                }
+            });
+            Class<?> onScreenFpControlClass = ModernHookBridge.findClass(
+                    OPLUS_ON_SCREEN_FP_CONTROL, classLoader);
+            ModernHookBridge.hookAfter(onScreenFpControlClass, "notifyOnDreamingStarted", param -> {
+                if (param.thisObject != null) {
+                    lastOnScreenFpControl = new WeakReference<>(param.thisObject);
+                }
+            });
+            ModernHookBridge.hookBefore(onScreenFpControlClass, "registerSensorForAod", param -> {
+                if (param.thisObject != null) {
+                    lastOnScreenFpControl = new WeakReference<>(param.thisObject);
+                }
+            }, boolean.class);
+            fpSensorHooked = true;
+        } catch (Throwable t) {
+            PixelAodLog.log(
+                    "failed to hook OPlus OnScreenFpControl AOD sensor registration", t);
+        }
         workshopMaskHookInstalled = maskHooked;
         workshopForceOffHookInstalled = forceOffHooked;
         PixelAodLog.i("installed OPlus Workshop direct DOZE hooks maskHooked=" + maskHooked
                 + " forceOffHooked=" + forceOffHooked
                 + " transitHooked=" + transitHooked
-                + " fpVisHooked=" + fpVisHooked);
+                + " fpVisHooked=" + fpVisHooked
+                + " fpSensorHooked=" + fpSensorHooked);
     }
 
     private static boolean skipEntryPanelOff(DreamService dream) {
