@@ -283,9 +283,17 @@ final class PixelAodHook {
     private static volatile boolean dozeSuspendHeldForPeek;
     private static volatile boolean entryPanelOffPending;
     private static volatile boolean replayingEntryPanelOff;
+    private static volatile boolean workshopMaskHookInstalled;
+    private static volatile boolean workshopForceOffHookInstalled;
+    private static volatile int workshopSessionGeneration = 1;
+    private static volatile int workshopMaskSuppressedSessionGen;
+    private static volatile int workshopForceOffSkippedSessionGen;
     private static volatile boolean workshopForceOffPending;
-    private static volatile boolean workshopForceOffSkippedForSession;
-    private static volatile int workshopForceOffGeneration;
+    private static volatile boolean replayingWorkshopForceOffFallback;
+    private static volatile boolean workshopStateOnHoldActive;
+    private static volatile boolean workshopStateOnHoldTimedOut;
+    private static volatile int workshopLastVendorLowPowerState = Display.STATE_UNKNOWN;
+    private static volatile boolean replayingWorkshopHoldRelease;
 
     private PixelAodHook() {
     }
@@ -3133,16 +3141,36 @@ final class PixelAodHook {
                 if (param.thisObject != null) {
                     lastDreamService = new WeakReference<>(param.thisObject);
                 }
-                int requestedState = (Integer) param.args[0];
-                if (requestedState != Display.STATE_ON) {
-                    workshopForceOffPending = false;
+                if (replayingWorkshopHoldRelease) {
+                    return;
                 }
+                int requestedState = (Integer) param.args[0];
                 if (requestedState != Display.STATE_OFF) {
                     entryPanelOffPending = false;
-                } else if (param.thisObject instanceof DreamService
-                        && skipEntryPanelOff((DreamService) param.thisObject)) {
-                    param.setResult(null);
-                    return;
+                } else {
+                    workshopStateOnHoldActive = false;
+                    workshopLastVendorLowPowerState = Display.STATE_UNKNOWN;
+                    if (param.thisObject instanceof DreamService
+                            && WorkshopDirectDozePolicy.shouldAllowLegacyEntryPanelOffSkip(
+                                    isWorkshopSessionActive(),
+                                    replayingWorkshopForceOffFallback)
+                            && skipEntryPanelOff((DreamService) param.thisObject)) {
+                        param.setResult(null);
+                        return;
+                    }
+                }
+                if (WorkshopDirectDozePolicy.isLowPowerDozeState(requestedState)) {
+                    Context holdContext = contextFromHookParam(param);
+                    if (holdContext != null && param.thisObject instanceof DreamService
+                            && maybeHoldEnergySavingWorkshopStateOn(
+                                    (DreamService) param.thisObject, holdContext,
+                                    requestedState)) {
+                        param.args[0] = Display.STATE_ON;
+                        dozeSuspendHeldForPeek = false;
+                        return;
+                    }
+                    workshopStateOnHoldActive = false;
+                    workshopLastVendorLowPowerState = Display.STATE_UNKNOWN;
                 }
                 if (requestedState == Display.STATE_DOZE_SUSPEND
                         && PowerSavingAodPolicy.shouldHoldDozeActiveForPeek(
@@ -3202,10 +3230,93 @@ final class PixelAodHook {
      * already drawing the AOD clock that pulse is only a black flash, so go straight to DOZE. The
      * request is replayed if DOZE does not follow, keeping the vendor's terminal state.
      */
+    private static boolean isWorkshopSessionActive() {
+        int gen = workshopSessionGeneration;
+        return gen > 0 && workshopMaskSuppressedSessionGen == gen
+                && workshopForceOffSkippedSessionGen == gen;
+    }
+
     private static void resetWorkshopDirectDozeSession() {
+        workshopSessionGeneration++;
         workshopForceOffPending = false;
-        workshopForceOffSkippedForSession = false;
-        workshopForceOffGeneration++;
+        replayingWorkshopForceOffFallback = false;
+        workshopStateOnHoldActive = false;
+        workshopStateOnHoldTimedOut = false;
+        workshopLastVendorLowPowerState = Display.STATE_UNKNOWN;
+        replayingWorkshopHoldRelease = false;
+    }
+
+    private static boolean maybeHoldEnergySavingWorkshopStateOn(DreamService dream,
+            Context context, int requestedState) {
+        boolean workshopActive = isWorkshopSessionActive();
+        boolean moduleEnabled = PixelAodSettings.getBoolean(
+                context, PixelAodSettings.KEY_MODULE_ENABLED, true);
+        boolean customAodEnabled = PixelAodSettings.getBoolean(
+                context, PixelAodSettings.KEY_CUSTOM_AOD, true);
+        boolean interactive = PixelAodClockView.isDeviceInteractive(context);
+        boolean proximityBlocked = PixelAodClockView.isPocketGuardActive();
+        NativeAodAvailabilityAdapter.Decision nativeAod =
+                NativeAodAvailabilityAdapter.read(context, true);
+        boolean nativeAodEligible =
+                nativeAod.configuredEligible && nativeAod.scheduleWindowEligible;
+        boolean ambientDenied =
+                PixelAodRuntimeState.vendorAmbientSuppressionSnapshot().baseAodDenied();
+        boolean chargingContinuousHold = PixelAodClockView
+                .shouldKeepPowerSavingAodVisibleForCharging(
+                        context, "DreamService#setDozeScreenState#workshop-hold-on");
+        if (!WorkshopDirectDozePolicy.shouldHoldStateOnForEnergySavingAod(
+                requestedState, moduleEnabled, customAodEnabled, workshopActive,
+                nativeAod.displayMode, chargingContinuousHold, interactive, proximityBlocked,
+                nativeAodEligible, ambientDenied, workshopStateOnHoldTimedOut,
+                replayingWorkshopHoldRelease)) {
+            return false;
+        }
+        workshopLastVendorLowPowerState = requestedState;
+        if (!workshopStateOnHoldActive) {
+            workshopStateOnHoldActive = true;
+            final int holdSessionGen = workshopSessionGeneration;
+            final WeakReference<DreamService> dreamRef = new WeakReference<>(dream);
+            MAIN.postDelayed(() -> releaseWorkshopStateOnHoldOnTimeout(holdSessionGen, dreamRef),
+                    WorkshopDirectDozePolicy.ENERGY_SAVING_HOLD_ON_MAX_MILLIS);
+        }
+        PixelAodLog.i("held DreamService low-power state as ON for energy-saving Workshop AOD"
+                + " requested=" + Display.stateToString(requestedState)
+                + " mode=" + nativeAod.displayMode);
+        return true;
+    }
+
+    private static void releaseWorkshopStateOnHoldOnTimeout(int expectedGen,
+            WeakReference<DreamService> dreamRef) {
+        if (expectedGen != workshopSessionGeneration) {
+            return;
+        }
+        DreamService dream = dreamRef != null ? dreamRef.get() : null;
+        Context context = dream != null ? dream : systemUiContext;
+        boolean interactiveNow = context != null && PixelAodClockView.isDeviceInteractive(context);
+        int targetState = workshopLastVendorLowPowerState;
+        if (!WorkshopDirectDozePolicy.shouldReleaseStateOnHoldOnTimeout(
+                workshopStateOnHoldActive, interactiveNow, targetState)) {
+            workshopStateOnHoldActive = false;
+            return;
+        }
+        workshopStateOnHoldActive = false;
+        workshopStateOnHoldTimedOut = true;
+        workshopLastVendorLowPowerState = Display.STATE_UNKNOWN;
+        if (dream == null) {
+            return;
+        }
+        replayingWorkshopHoldRelease = true;
+        try {
+            ModernHookBridge.findMethod(DreamService.class, "setDozeScreenState", int.class)
+                    .invoke(dream, targetState);
+            PixelAodLog.i("released energy-saving Workshop STATE_ON hold after "
+                    + WorkshopDirectDozePolicy.ENERGY_SAVING_HOLD_ON_MAX_MILLIS
+                    + "ms safety cap -> state=" + Display.stateToString(targetState));
+        } catch (Throwable t) {
+            PixelAodLog.log("failed to release energy-saving Workshop STATE_ON hold", t);
+        } finally {
+            replayingWorkshopHoldRelease = false;
+        }
     }
 
     private static int readOplusAodProcessType(Class<?> aodDisplayUtilClass, Context context) {
@@ -3303,13 +3414,14 @@ final class PixelAodHook {
                 boolean ambientDenied =
                         PixelAodRuntimeState.vendorAmbientSuppressionSnapshot().baseAodDenied();
                 if (!WorkshopDirectDozePolicy.shouldSuppressMaskOffForRealAod(
-                        moduleEnabled, customAodEnabled, processType, proximityBlocked,
-                        nativeAodEligible, ambientDenied)) {
+                        moduleEnabled, customAodEnabled, workshopForceOffHookInstalled,
+                        processType, proximityBlocked, nativeAodEligible, ambientDenied)) {
                     return;
                 }
                 // Redirect mask-in/mask-out alpha animation to a detached dummy View so all
                 // ColorOS AnimatorSet callbacks (startShow, brightness, setBlockRequestState)
                 // still execute on schedule without painting an opaque black veil over the clock.
+                workshopMaskSuppressedSessionGen = workshopSessionGeneration;
                 param.args[1] = new View(maskView.getContext());
                 PixelAodLog.i("redirected OPlus Workshop mask-off-for-real-AOD animation"
                         + " to dummy view processType=" + processType);
@@ -3351,30 +3463,38 @@ final class PixelAodHook {
                     boolean ambientDenied =
                             PixelAodRuntimeState.vendorAmbientSuppressionSnapshot()
                                     .baseAodDenied();
+                    int sessionGen = workshopSessionGeneration;
+                    boolean maskSuppressedInSession =
+                            workshopMaskSuppressedSessionGen == sessionGen;
+                    boolean alreadySkippedForSession =
+                            workshopForceOffSkippedSessionGen == sessionGen;
+                    boolean pixelAodReady = PixelAodClockView.isAodActive()
+                            || PixelStandaloneAodHostController.isEarlyEntryActive();
                     if (!WorkshopDirectDozePolicy.shouldSkipForceOffPulse(
-                            reason, moduleEnabled, customAodEnabled, processType,
+                            reason, moduleEnabled, customAodEnabled, workshopMaskHookInstalled,
+                            maskSuppressedInSession, pixelAodReady, processType,
                             deviceDisplayState, dreaming, interactive, proximityBlocked,
-                            nativeAodEligible, ambientDenied,
-                            workshopForceOffSkippedForSession)) {
+                            nativeAodEligible, ambientDenied, alreadySkippedForSession)) {
                         return;
                     }
-                    workshopForceOffSkippedForSession = true;
+                    workshopForceOffSkippedSessionGen = sessionGen;
                     workshopForceOffPending = true;
-                    final int generation = ++workshopForceOffGeneration;
                     final Object displayUtil = param.thisObject;
                     MAIN.postDelayed(() -> {
-                        if (generation != workshopForceOffGeneration) {
+                        if (sessionGen != workshopSessionGeneration) {
                             return;
                         }
                         boolean interactiveNow = PixelAodClockView.isDeviceInteractive(context);
                         int stateNow = readOplusIntMethod(
                                 displayUtil, "getDeviceDisplayState", Display.STATE_UNKNOWN);
                         if (!WorkshopDirectDozePolicy.shouldReplayForceOffFallback(
-                                workshopForceOffPending, interactiveNow, stateNow)) {
+                                workshopForceOffPending, workshopStateOnHoldActive,
+                                interactiveNow, stateNow)) {
                             workshopForceOffPending = false;
                             return;
                         }
                         workshopForceOffPending = false;
+                        replayingWorkshopForceOffFallback = true;
                         try {
                             ModernHookBridge.callMethod(displayUtil,
                                     "updateDisplayStateWithoutAodClientPolicy",
@@ -3385,6 +3505,8 @@ final class PixelAodHook {
                         } catch (Throwable t) {
                             PixelAodLog.log("failed to replay OPlus Workshop force-OFF fallback",
                                     t);
+                        } finally {
+                            replayingWorkshopForceOffFallback = false;
                         }
                     }, WorkshopDirectDozePolicy.FORCE_OFF_FALLBACK_MILLIS);
                     PixelAodLog.i("skipped OPlus Workshop force-OFF pulse for direct ON->DOZE"
@@ -3400,6 +3522,8 @@ final class PixelAodHook {
                         t);
             }
         }
+        workshopMaskHookInstalled = maskHooked;
+        workshopForceOffHookInstalled = forceOffHooked;
         PixelAodLog.i("installed OPlus Workshop direct DOZE hooks maskHooked=" + maskHooked
                 + " forceOffHooked=" + forceOffHooked);
     }
