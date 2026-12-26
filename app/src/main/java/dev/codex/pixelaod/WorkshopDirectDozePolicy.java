@@ -183,4 +183,20 @@ final class WorkshopDirectDozePolicy {
             boolean interactive, boolean proximityBlocked) {
         return hideInSmt && maskSuppressedInSession && !interactive && !proximityBlocked;
     }
+
+    static boolean shouldUsePanoramicHardwareChannel(boolean moduleEnabled,
+            boolean customAodEnabled, boolean panoramicHardwareSupported) {
+        return moduleEnabled && customAodEnabled && panoramicHardwareSupported;
+    }
+
+    static boolean shouldAllowPanoramicDirectLowPowerDoze(int requestedState,
+            boolean moduleEnabled, boolean customAodEnabled, boolean workshopSessionActive,
+            boolean panoramicChannelArmed, boolean interactive, boolean proximityBlocked,
+            boolean nativeAodEligible, boolean ambientDenied) {
+        return isLowPowerDozeState(requestedState)
+                && moduleEnabled && customAodEnabled
+                && workshopSessionActive && panoramicChannelArmed
+                && !interactive && !proximityBlocked
+                && nativeAodEligible && !ambientDenied;
+    }
 }

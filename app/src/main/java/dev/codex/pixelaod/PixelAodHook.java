@@ -434,6 +434,8 @@ final class PixelAodHook {
                     PowerSavingAodController.onPolicyChanged("settings-provider-change");
                     PixelPeekNotificationController.onSettingsChanged(
                             appContext, "settings-provider-change");
+                    PanoramicAodHardwareBridge.ensureArmedIfEligible(
+                            appContext, null, "settings-provider-change");
                     if (PixelAodUdfpsRuntimePolicy.usesPixelRenderer()) {
                         PixelUdfpsController.refreshLast(appContext, "settings-provider-change");
                     } else {
@@ -460,6 +462,8 @@ final class PixelAodHook {
             PixelAodLog.log("failed to register Pixel AOD settings observer", t);
         }
         registerNativeAodSettingsObserver(appContext);
+        MAIN.post(() -> PanoramicAodHardwareBridge.ensureArmedIfEligible(
+                appContext, null, "systemui-startup"));
     }
 
     private static void registerSelectedUserReceiver(Context context) {
@@ -522,6 +526,7 @@ final class PixelAodHook {
                     PixelAodClockView.refreshNativeAodEligibility(source);
                     PowerSavingAodController.onPolicyChanged(source);
                     PixelPeekNotificationController.onSettingsChanged(appContext, source);
+                    PanoramicAodHardwareBridge.ensureArmedIfEligible(appContext, null, source);
                 }
             };
             appContext.getContentResolver().registerContentObserver(
@@ -3215,7 +3220,13 @@ final class PixelAodHook {
                                 + " after Workshop terminal OFF requested=" + requestedState);
                         return;
                     }
-                    if (holdContext != null && param.thisObject instanceof DreamService
+                    if (holdContext != null && maybeAllowPanoramicDirectLowPowerDoze(
+                            holdContext, requestedState)) {
+                        workshopForceOffPending = false;
+                        workshopStateOnHoldActive = false;
+                        workshopStateOnHoldBounded = false;
+                        workshopLastVendorLowPowerState = Display.STATE_UNKNOWN;
+                    } else if (holdContext != null && param.thisObject instanceof DreamService
                             && maybeHoldWorkshopStateOn(
                                     (DreamService) param.thisObject, holdContext,
                                     requestedState)) {
@@ -3311,6 +3322,7 @@ final class PixelAodHook {
         workshopLastVendorLowPowerState = Display.STATE_UNKNOWN;
         workshopContinuousHidePulseAtUptimeMs = 0L;
         replayingWorkshopHoldRelease = false;
+        PanoramicAodHardwareBridge.onExitAodSession(systemUiContext, "reset-workshop-session");
     }
 
     private static boolean maybeMarkWorkshopContinuousNotifyHidePulse(
@@ -3381,6 +3393,35 @@ final class PixelAodHook {
                         ? decision.keepNativeDozeReason : "continuous-notify-hide-pulse")
                 + " mode=" + nativeAod.displayMode
                 + " plugged=" + plugged);
+        return true;
+    }
+
+    private static boolean maybeAllowPanoramicDirectLowPowerDoze(
+            Context context, int requestedState) {
+        if (!PanoramicAodHardwareBridge.isHardwareChannelArmed()) {
+            return false;
+        }
+        boolean workshopActive = isWorkshopSessionActive();
+        boolean moduleEnabled = PixelAodSettings.getBoolean(
+                context, PixelAodSettings.KEY_MODULE_ENABLED, true);
+        boolean customAodEnabled = PixelAodSettings.getBoolean(
+                context, PixelAodSettings.KEY_CUSTOM_AOD, true);
+        boolean interactive = PixelAodClockView.isDeviceInteractive(context);
+        boolean proximityBlocked = PixelAodClockView.isPocketGuardActive();
+        NativeAodAvailabilityAdapter.Decision nativeAod =
+                NativeAodAvailabilityAdapter.read(context, true);
+        boolean nativeAodEligible =
+                nativeAod.configuredEligible && nativeAod.scheduleWindowEligible;
+        boolean ambientDenied =
+                PixelAodRuntimeState.vendorAmbientSuppressionSnapshot().baseAodDenied();
+        if (!WorkshopDirectDozePolicy.shouldAllowPanoramicDirectLowPowerDoze(
+                requestedState, moduleEnabled, customAodEnabled, workshopActive,
+                true, interactive, proximityBlocked, nativeAodEligible, ambientDenied)) {
+            return false;
+        }
+        PixelAodLog.i("allowing native low-power DOZE via Panoramic hardware channel"
+                + " requested=" + requestedState
+                + " mode=" + nativeAod.displayMode);
         return true;
     }
 
@@ -3689,6 +3730,7 @@ final class PixelAodHook {
     }
 
     static void hookOplusWorkshopDirectDoze(ClassLoader classLoader) {
+        PanoramicAodHardwareBridge.installHooks(classLoader);
         boolean maskHooked = false;
         boolean forceOffHooked = false;
         Class<?> aodDisplayUtilClass = null;
@@ -3734,6 +3776,8 @@ final class PixelAodHook {
                 clearWorkshopTerminalOffGuard();
                 resetWorkshopDirectDozeSession();
                 workshopMaskSuppressedSessionGen = workshopSessionGeneration;
+                PanoramicAodHardwareBridge.ensureArmedIfEligible(
+                        context, null, "mask-off-suppressed");
                 param.args[1] = new View(maskView.getContext());
                 PixelAodLog.i("redirected OPlus Workshop mask-off-for-real-AOD animation"
                         + " to dummy view processType=" + processType);
@@ -3804,6 +3848,8 @@ final class PixelAodHook {
                     }
                     workshopForceOffSkippedSessionGen = sessionGen;
                     workshopForceOffPending = true;
+                    PanoramicAodHardwareBridge.onEnterAodSession(
+                            context, param.thisObject, "skip-force-off-direct-doze");
                     final Object displayUtil = param.thisObject;
                     MAIN.postDelayed(() -> {
                         if (sessionGen != workshopSessionGeneration) {
@@ -4594,6 +4640,10 @@ final class PixelAodHook {
                 ModernHookBridge.hookBefore(method, param -> {
                     String source = "WakefulnessLifecycle#dispatchStartedGoingToSleep";
                     beginVendorScreenOffAnimationTransition(source);
+                    if (systemUiContext != null) {
+                        PanoramicAodHardwareBridge.ensureArmedIfEligible(
+                                systemUiContext, null, "going-to-sleep");
+                    }
                     Context context = systemUiContext;
                     boolean keyguardLocked = false;
                     boolean interactiveAtCallback = false;

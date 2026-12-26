@@ -338,4 +338,36 @@ public class WorkshopDirectDozePolicyTest {
         assertFalse(WorkshopDirectDozePolicy.shouldSkipSmtFpHide(true, true, true, false));
         assertFalse(WorkshopDirectDozePolicy.shouldSkipSmtFpHide(true, true, false, true));
     }
+
+    @Test
+    public void usesPanoramicHardwareChannelOnlyWhenEnabledAndSupported() {
+        assertTrue(WorkshopDirectDozePolicy.shouldUsePanoramicHardwareChannel(true, true, true));
+        assertFalse(WorkshopDirectDozePolicy.shouldUsePanoramicHardwareChannel(false, true, true));
+        assertFalse(WorkshopDirectDozePolicy.shouldUsePanoramicHardwareChannel(true, false, true));
+        assertFalse(WorkshopDirectDozePolicy.shouldUsePanoramicHardwareChannel(true, true, false));
+    }
+
+    @Test
+    public void allowsPanoramicDirectLowPowerDozeOnlyWhenArmedAndEligible() {
+        assertTrue(WorkshopDirectDozePolicy.shouldAllowPanoramicDirectLowPowerDoze(
+                Display.STATE_DOZE, true, true, true, true, false, false, true, false));
+        assertTrue(WorkshopDirectDozePolicy.shouldAllowPanoramicDirectLowPowerDoze(
+                Display.STATE_DOZE_SUSPEND, true, true, true, true, false, false, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldAllowPanoramicDirectLowPowerDoze(
+                Display.STATE_OFF, true, true, true, true, false, false, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldAllowPanoramicDirectLowPowerDoze(
+                Display.STATE_ON, true, true, true, true, false, false, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldAllowPanoramicDirectLowPowerDoze(
+                Display.STATE_DOZE, true, true, true, false, false, false, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldAllowPanoramicDirectLowPowerDoze(
+                Display.STATE_DOZE, true, true, false, true, false, false, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldAllowPanoramicDirectLowPowerDoze(
+                Display.STATE_DOZE, true, true, true, true, true, false, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldAllowPanoramicDirectLowPowerDoze(
+                Display.STATE_DOZE, true, true, true, true, false, true, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldAllowPanoramicDirectLowPowerDoze(
+                Display.STATE_DOZE, true, true, true, true, false, false, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldAllowPanoramicDirectLowPowerDoze(
+                Display.STATE_DOZE, true, true, true, true, false, false, true, true));
+    }
 }
