@@ -25,8 +25,10 @@ public class WorkshopDirectDozePolicyTest {
                 true, false, true, 2002, false, true, false));
         assertFalse(WorkshopDirectDozePolicy.shouldSuppressMaskOffForRealAod(
                 true, true, true, 1001, false, true, false));
-        assertFalse(WorkshopDirectDozePolicy.shouldSuppressMaskOffForRealAod(
+        assertTrue(WorkshopDirectDozePolicy.shouldSuppressMaskOffForRealAod(
                 true, true, true, 2001, false, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldSuppressMaskOffForRealAod(
+                true, true, true, 2003, false, true, false));
         assertFalse(WorkshopDirectDozePolicy.shouldSuppressMaskOffForRealAod(
                 true, true, true, 5001, false, true, false));
         assertFalse(WorkshopDirectDozePolicy.shouldSuppressMaskOffForRealAod(
@@ -42,6 +44,12 @@ public class WorkshopDirectDozePolicyTest {
         String target = WorkshopDirectDozePolicy.MASK_OFF_IN_ANIM_END_REASON;
         assertTrue(WorkshopDirectDozePolicy.shouldSkipForceOffPulse(
                 target, true, true, true, true, true, 2002, Display.STATE_ON,
+                true, false, false, true, false, false));
+        assertTrue(WorkshopDirectDozePolicy.shouldSkipForceOffPulse(
+                target, true, true, true, true, true, 2001, Display.STATE_ON,
+                true, false, false, true, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldSkipForceOffPulse(
+                target, true, true, true, true, true, 2003, Display.STATE_ON,
                 true, false, false, true, false, false));
         assertFalse(WorkshopDirectDozePolicy.shouldSkipForceOffPulse(
                 target, true, true, false, true, true, 2002, Display.STATE_ON,
@@ -168,5 +176,45 @@ public class WorkshopDirectDozePolicyTest {
                 true, false, Display.STATE_OFF));
         assertFalse(WorkshopDirectDozePolicy.shouldReleaseStateOnHoldOnTimeout(
                 true, false, Display.STATE_UNKNOWN));
+    }
+
+    @Test
+    public void skipsOnToDozeSuspendTransitOnlyWhileHoldingStateOnNonInteractive() {
+        String transit = WorkshopDirectDozePolicy.ON_TO_DOZE_SUSPEND_TRANSIT_REASON;
+        assertTrue(WorkshopDirectDozePolicy.shouldSkipOnToDozeSuspendTransit(transit, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldSkipOnToDozeSuspendTransit(transit, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldSkipOnToDozeSuspendTransit(transit, true, true));
+        assertFalse(WorkshopDirectDozePolicy.shouldSkipOnToDozeSuspendTransit(OTHER_REASON, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldSkipOnToDozeSuspendTransit(null, true, false));
+    }
+
+    @Test
+    public void dropsStaleLowPowerDozeWithinShortWindowAfterTerminalOff() {
+        long offAt = 10_000L;
+        assertTrue(WorkshopDirectDozePolicy.shouldDropStaleDozeAfterTerminalOff(
+                Display.STATE_DOZE, offAt, offAt + 16L, false, false));
+        assertTrue(WorkshopDirectDozePolicy.shouldDropStaleDozeAfterTerminalOff(
+                Display.STATE_DOZE_SUSPEND, offAt, offAt + 599L, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldDropStaleDozeAfterTerminalOff(
+                Display.STATE_DOZE, offAt, offAt + 600L, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldDropStaleDozeAfterTerminalOff(
+                Display.STATE_DOZE, offAt, offAt + 16L, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldDropStaleDozeAfterTerminalOff(
+                Display.STATE_DOZE, offAt, offAt + 16L, false, true));
+        assertFalse(WorkshopDirectDozePolicy.shouldDropStaleDozeAfterTerminalOff(
+                Display.STATE_DOZE, 0L, offAt + 16L, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldDropStaleDozeAfterTerminalOff(
+                Display.STATE_OFF, offAt, offAt + 16L, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldDropStaleDozeAfterTerminalOff(
+                Display.STATE_ON, offAt, offAt + 16L, false, false));
+    }
+
+    @Test
+    public void skipsSmtFpHideOnlyWhenMaskSuppressedNonInteractiveAndNotBlocked() {
+        assertTrue(WorkshopDirectDozePolicy.shouldSkipSmtFpHide(true, true, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldSkipSmtFpHide(false, true, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldSkipSmtFpHide(true, false, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldSkipSmtFpHide(true, true, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldSkipSmtFpHide(true, true, false, true));
     }
 }

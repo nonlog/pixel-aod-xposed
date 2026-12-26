@@ -167,6 +167,8 @@ final class PixelAodHook {
             "com.oplus.systemui.aod.display.AODDisplayUtil";
     private static final String OPLUS_AOD_MASK_ANIM_CONTROLLER =
             "com.oplus.systemui.aod.anim.OplusAODMaskAnimController";
+    private static final String OPLUS_SMOOTH_TRANSITION_CONTROLLER =
+            "com.oplus.systemui.aod.display.SmoothTransitionController";
     private static final String KEYGUARD_SERVICE =
             "com.android.systemui.keyguard.KeyguardService";
     private static final String[] KEYGUARD_SERVICE_BINDER_CLASSES = {
@@ -294,6 +296,8 @@ final class PixelAodHook {
     private static volatile boolean workshopStateOnHoldTimedOut;
     private static volatile int workshopLastVendorLowPowerState = Display.STATE_UNKNOWN;
     private static volatile boolean replayingWorkshopHoldRelease;
+    private static volatile long workshopTerminalOffAtUptimeMs;
+    private static volatile int workshopTransitSkipLoggedSessionGen;
 
     private PixelAodHook() {
     }
@@ -2927,6 +2931,7 @@ final class PixelAodHook {
                 Class<?> controllerClass = ModernHookBridge.findClass(className, classLoader);
                 Method notifyWakeUp = ModernHookBridge.findMethod(
                         controllerClass, "notifyWakeUpCallback", int.class);
+                ModernHookBridge.hookBefore(notifyWakeUp, param -> clearWorkshopTerminalOffGuard());
                 ModernHookBridge.hookAfter(notifyWakeUp, param -> {
                     if (param.args == null || param.args.length == 0
                             || !(param.args[0] instanceof Integer)) {
@@ -3148,6 +3153,7 @@ final class PixelAodHook {
                 if (requestedState != Display.STATE_OFF) {
                     entryPanelOffPending = false;
                 } else {
+                    boolean wasHoldingStateOn = workshopStateOnHoldActive;
                     boolean workshopOwnedSession = isWorkshopSessionActive()
                             || workshopStateOnHoldActive || workshopForceOffPending;
                     workshopStateOnHoldActive = false;
@@ -3160,12 +3166,31 @@ final class PixelAodHook {
                         param.setResult(null);
                         return;
                     }
+                    if (wasHoldingStateOn) {
+                        Context offContext = contextFromHookParam(param);
+                        boolean interactiveAtOff = offContext != null
+                                && PixelAodClockView.isDeviceInteractive(offContext);
+                        if (!interactiveAtOff) {
+                            workshopTerminalOffAtUptimeMs = SystemClock.uptimeMillis();
+                        }
+                    }
                     if (workshopOwnedSession) {
                         resetWorkshopDirectDozeSession();
                     }
                 }
                 if (WorkshopDirectDozePolicy.isLowPowerDozeState(requestedState)) {
                     Context holdContext = contextFromHookParam(param);
+                    boolean interactiveNow = holdContext != null
+                            && PixelAodClockView.isDeviceInteractive(holdContext);
+                    if (WorkshopDirectDozePolicy.shouldDropStaleDozeAfterTerminalOff(
+                            requestedState, workshopTerminalOffAtUptimeMs,
+                            SystemClock.uptimeMillis(), interactiveNow,
+                            isWorkshopSessionActive())) {
+                        param.setResult(null);
+                        PixelAodLog.i("dropped stale DreamService low-power state"
+                                + " after Workshop terminal OFF requested=" + requestedState);
+                        return;
+                    }
                     if (holdContext != null && param.thisObject instanceof DreamService
                             && maybeHoldEnergySavingWorkshopStateOn(
                                     (DreamService) param.thisObject, holdContext,
@@ -3235,6 +3260,15 @@ final class PixelAodHook {
      * already drawing the AOD clock that pulse is only a black flash, so go straight to DOZE. The
      * request is replayed if DOZE does not follow, keeping the vendor's terminal state.
      */
+    private static boolean isWorkshopMaskSuppressedInSession() {
+        int gen = workshopSessionGeneration;
+        return gen > 0 && workshopMaskSuppressedSessionGen == gen;
+    }
+
+    private static void clearWorkshopTerminalOffGuard() {
+        workshopTerminalOffAtUptimeMs = 0L;
+    }
+
     private static boolean isWorkshopSessionActive() {
         int gen = workshopSessionGeneration;
         return gen > 0 && workshopMaskSuppressedSessionGen == gen
@@ -3426,6 +3460,7 @@ final class PixelAodHook {
                 // Redirect mask-in/mask-out alpha animation to a detached dummy View so all
                 // ColorOS AnimatorSet callbacks (startShow, brightness, setBlockRequestState)
                 // still execute on schedule without painting an opaque black veil over the clock.
+                clearWorkshopTerminalOffGuard();
                 resetWorkshopDirectDozeSession();
                 workshopMaskSuppressedSessionGen = workshopSessionGeneration;
                 param.args[1] = new View(maskView.getContext());
@@ -3541,10 +3576,69 @@ final class PixelAodHook {
                         t);
             }
         }
+        boolean transitHooked = false;
+        if (resolvedDisplayUtilClass != null) {
+            try {
+                ModernHookBridge.hookBefore(resolvedDisplayUtilClass,
+                        "requestScreenState", param -> {
+                    if (param.args == null || param.args.length < 3
+                            || !(param.args[2] instanceof String)) {
+                        return;
+                    }
+                    String reason = (String) param.args[2];
+                    Context context = resolveOplusHookContext(param.thisObject, null);
+                    boolean interactive = context != null
+                            && PixelAodClockView.isDeviceInteractive(context);
+                    if (!WorkshopDirectDozePolicy.shouldSkipOnToDozeSuspendTransit(
+                            reason, workshopStateOnHoldActive, interactive)) {
+                        return;
+                    }
+                    param.setResult(null);
+                    int gen = workshopSessionGeneration;
+                    if (workshopTransitSkipLoggedSessionGen != gen) {
+                        workshopTransitSkipLoggedSessionGen = gen;
+                        PixelAodLog.i("skipped OPlus ONToDozeSuspendTransit retry"
+                                + " during Workshop STATE_ON hold");
+                    }
+                }, int.class, int.class, String.class);
+                transitHooked = true;
+            } catch (Throwable t) {
+                PixelAodLog.log("failed to hook AODDisplayUtil#requestScreenState", t);
+            }
+        }
+        boolean fpVisHooked = false;
+        try {
+            Class<?> smtClass = ModernHookBridge.findClass(
+                    OPLUS_SMOOTH_TRANSITION_CONTROLLER, classLoader);
+            ModernHookBridge.hookBefore(smtClass, "setFpIconVisibilityWhileSmt", param -> {
+                if (param.args == null || param.args.length == 0
+                        || !(param.args[0] instanceof Boolean)) {
+                    return;
+                }
+                boolean hideInSmt = (Boolean) param.args[0];
+                Context context = resolveOplusHookContext(param.thisObject, null);
+                boolean interactive = context != null
+                        && PixelAodClockView.isDeviceInteractive(context);
+                boolean proximityBlocked = PixelAodClockView.isPocketGuardActive();
+                if (!WorkshopDirectDozePolicy.shouldSkipSmtFpHide(
+                        hideInSmt, isWorkshopMaskSuppressedInSession(),
+                        interactive, proximityBlocked)) {
+                    return;
+                }
+                param.setResult(null);
+                PixelAodLog.i("skipped OPlus SmoothTransitionController FP hide"
+                        + " during Workshop direct DOZE");
+            }, boolean.class);
+            fpVisHooked = true;
+        } catch (Throwable t) {
+            PixelAodLog.log("failed to hook SmoothTransitionController#setFpIconVisibilityWhileSmt", t);
+        }
         workshopMaskHookInstalled = maskHooked;
         workshopForceOffHookInstalled = forceOffHooked;
         PixelAodLog.i("installed OPlus Workshop direct DOZE hooks maskHooked=" + maskHooked
-                + " forceOffHooked=" + forceOffHooked);
+                + " forceOffHooked=" + forceOffHooked
+                + " transitHooked=" + transitHooked
+                + " fpVisHooked=" + fpVisHooked);
     }
 
     private static boolean skipEntryPanelOff(DreamService dream) {
@@ -4170,6 +4264,7 @@ final class PixelAodHook {
                         // in SystemUI. The active controller's main-thread path therefore arms
                         // the existing Pixel host synchronously before observer/plugin work.
                         ActiveClockRendererController.prepareAodToLockscreenTransition(source);
+                        clearWorkshopTerminalOffGuard();
                         resetWorkshopDirectDozeSession();
                         clearPendingSleepOrigin(source + "#wake");
                     });

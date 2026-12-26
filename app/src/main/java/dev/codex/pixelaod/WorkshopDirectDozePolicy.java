@@ -4,25 +4,24 @@ import android.view.Display;
 
 /**
  * Pure decision gates for ColorOS Workshop AOD direct ON -> DOZE handoff and zero-LP1
- * energy-saving AOD state-ON hold.
- *
- * <p>Preserves ColorOS's {@code OplusAODMaskAnimController} animator callbacks ({@code startShow},
- * brightness/panel setup, {@code setBlockRequestState(false)}) while redirecting the redundant
- * black veil animation to a detached view and skipping the 300ms force-OFF panel pulse.</p>
- *
- * <p>For ColorOS Energy-Saving AOD (which turns the panel OFF after ~6-8 seconds), keeping the
- * display in {@link Display#STATE_ON} under {@code POLICY_DOZE} avoids the kernel's LP1
- * {@code wait_data_before_aod_on} blackout completely, while a bounded safety cap guarantees the
- * panel always falls back to low-power DOZE if terminal OFF does not arrive.</p>
+ * energy-saving AOD state-ON hold (covering both lockscreen 2002 and desktop/app 2001).
  */
 final class WorkshopDirectDozePolicy {
+    static final int PROCESS_TYPE_WORKSHOP_NORMAL = 2001;
     static final int PROCESS_TYPE_WORKSHOP_OFF_AFTER_DREAMING = 2002;
     static final String MASK_OFF_IN_ANIM_END_REASON = "onMaskOffForRealAodInAnimationEnd";
     static final String FALLBACK_REPLAY_REASON = "workshopDirectDozeFallback";
+    static final String ON_TO_DOZE_SUSPEND_TRANSIT_REASON = "ONToDozeSuspendTransit";
     static final long FORCE_OFF_FALLBACK_MILLIS = 1_200L;
     static final long ENERGY_SAVING_HOLD_ON_MAX_MILLIS = 12_000L;
+    static final long POST_TERMINAL_OFF_STALE_DOZE_WINDOW_MILLIS = 600L;
 
     private WorkshopDirectDozePolicy() {
+    }
+
+    static boolean isSupportedWorkshopProcessType(int aodProcessType) {
+        return aodProcessType == PROCESS_TYPE_WORKSHOP_NORMAL
+                || aodProcessType == PROCESS_TYPE_WORKSHOP_OFF_AFTER_DREAMING;
     }
 
     static boolean isLowPowerDozeState(int state) {
@@ -33,7 +32,7 @@ final class WorkshopDirectDozePolicy {
             boolean customAodEnabled, boolean forceOffHookInstalled, int aodProcessType,
             boolean proximityBlocked, boolean nativeAodEligible, boolean ambientDenied) {
         return moduleEnabled && customAodEnabled && forceOffHookInstalled
-                && aodProcessType == PROCESS_TYPE_WORKSHOP_OFF_AFTER_DREAMING
+                && isSupportedWorkshopProcessType(aodProcessType)
                 && !proximityBlocked && nativeAodEligible && !ambientDenied;
     }
 
@@ -45,7 +44,7 @@ final class WorkshopDirectDozePolicy {
         return MASK_OFF_IN_ANIM_END_REASON.equals(reason)
                 && moduleEnabled && customAodEnabled
                 && maskHookInstalled && maskSuppressedInSession && pixelAodReady
-                && aodProcessType == PROCESS_TYPE_WORKSHOP_OFF_AFTER_DREAMING
+                && isSupportedWorkshopProcessType(aodProcessType)
                 && deviceDisplayState == Display.STATE_ON
                 && dreaming && !interactive && !proximityBlocked
                 && nativeAodEligible && !ambientDenied && !alreadySkippedForSession;
@@ -78,5 +77,26 @@ final class WorkshopDirectDozePolicy {
     static boolean shouldReleaseStateOnHoldOnTimeout(boolean stateOnHoldActive,
             boolean interactive, int lastVendorLowPowerState) {
         return stateOnHoldActive && !interactive && isLowPowerDozeState(lastVendorLowPowerState);
+    }
+
+    static boolean shouldSkipOnToDozeSuspendTransit(String reason, boolean stateOnHoldActive,
+            boolean interactive) {
+        return ON_TO_DOZE_SUSPEND_TRANSIT_REASON.equals(reason)
+                && stateOnHoldActive && !interactive;
+    }
+
+    static boolean shouldDropStaleDozeAfterTerminalOff(int requestedState,
+            long terminalOffAtMillis, long nowMillis, boolean interactive,
+            boolean workshopSessionActive) {
+        return isLowPowerDozeState(requestedState)
+                && !interactive && !workshopSessionActive
+                && terminalOffAtMillis > 0L
+                && nowMillis >= terminalOffAtMillis
+                && (nowMillis - terminalOffAtMillis) < POST_TERMINAL_OFF_STALE_DOZE_WINDOW_MILLIS;
+    }
+
+    static boolean shouldSkipSmtFpHide(boolean hideInSmt, boolean maskSuppressedInSession,
+            boolean interactive, boolean proximityBlocked) {
+        return hideInSmt && maskSuppressedInSession && !interactive && !proximityBlocked;
     }
 }
