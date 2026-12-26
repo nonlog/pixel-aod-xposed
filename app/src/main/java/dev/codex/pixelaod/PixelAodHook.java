@@ -3280,7 +3280,7 @@ final class PixelAodHook {
                     WorkshopDirectDozePolicy.ENERGY_SAVING_HOLD_ON_MAX_MILLIS);
         }
         PixelAodLog.i("held DreamService low-power state as ON for energy-saving Workshop AOD"
-                + " requested=" + Display.stateToString(requestedState)
+                + " requested=" + requestedState
                 + " mode=" + nativeAod.displayMode);
         return true;
     }
@@ -3311,7 +3311,7 @@ final class PixelAodHook {
                     .invoke(dream, targetState);
             PixelAodLog.i("released energy-saving Workshop STATE_ON hold after "
                     + WorkshopDirectDozePolicy.ENERGY_SAVING_HOLD_ON_MAX_MILLIS
-                    + "ms safety cap -> state=" + Display.stateToString(targetState));
+                    + "ms safety cap -> state=" + targetState);
         } catch (Throwable t) {
             PixelAodLog.log("failed to release energy-saving Workshop STATE_ON hold", t);
         } finally {
