@@ -163,6 +163,10 @@ final class PixelAodHook {
             "com.android.systemui.keyguard.data.repository.KeyguardTransitionRepositoryImpl";
     private static final String KEYGUARD_TRANSITION_STEP =
             "com.android.systemui.keyguard.shared.model.TransitionStep";
+    private static final String OPLUS_AOD_DISPLAY_UTIL =
+            "com.oplus.systemui.aod.display.AODDisplayUtil";
+    private static final String OPLUS_AOD_MASK_ANIM_CONTROLLER =
+            "com.oplus.systemui.aod.anim.OplusAODMaskAnimController";
     private static final String KEYGUARD_SERVICE =
             "com.android.systemui.keyguard.KeyguardService";
     private static final String[] KEYGUARD_SERVICE_BINDER_CLASSES = {
@@ -279,6 +283,9 @@ final class PixelAodHook {
     private static volatile boolean dozeSuspendHeldForPeek;
     private static volatile boolean entryPanelOffPending;
     private static volatile boolean replayingEntryPanelOff;
+    private static volatile boolean workshopForceOffPending;
+    private static volatile boolean workshopForceOffSkippedForSession;
+    private static volatile int workshopForceOffGeneration;
 
     private PixelAodHook() {
     }
@@ -338,6 +345,7 @@ final class PixelAodHook {
         PixelAodLifecycleHookInstaller.installAodTriggerDiagnostics(classLoader);
         PixelAodLifecycleHookInstaller.installPowerWakeTriggers();
         PixelAodLifecycleHookInstaller.installDreamDozeStateObserver();
+        PixelAodLifecycleHookInstaller.installWorkshopDirectDoze(classLoader);
         PixelAodSurfaceHookInstaller.installGlobalStockSuppression(
                 ENABLE_GLOBAL_STOCK_VIEW_METHOD_HOOKS);
         PixelAodNotificationHookInstaller.installNotificationContent(
@@ -3126,6 +3134,9 @@ final class PixelAodHook {
                     lastDreamService = new WeakReference<>(param.thisObject);
                 }
                 int requestedState = (Integer) param.args[0];
+                if (requestedState != Display.STATE_ON) {
+                    workshopForceOffPending = false;
+                }
                 if (requestedState != Display.STATE_OFF) {
                     entryPanelOffPending = false;
                 } else if (param.thisObject instanceof DreamService
@@ -3191,6 +3202,208 @@ final class PixelAodHook {
      * already drawing the AOD clock that pulse is only a black flash, so go straight to DOZE. The
      * request is replayed if DOZE does not follow, keeping the vendor's terminal state.
      */
+    private static void resetWorkshopDirectDozeSession() {
+        workshopForceOffPending = false;
+        workshopForceOffSkippedForSession = false;
+        workshopForceOffGeneration++;
+    }
+
+    private static int readOplusAodProcessType(Class<?> aodDisplayUtilClass, Context context) {
+        if (aodDisplayUtilClass == null || context == null) {
+            return -1;
+        }
+        try {
+            Method getInstance = ModernHookBridge.findMethod(
+                    aodDisplayUtilClass, "getInstance", Context.class);
+            Object displayUtil = getInstance.invoke(null, context);
+            if (displayUtil == null) {
+                return -1;
+            }
+            Object result = ModernHookBridge.callMethod(displayUtil, "getAODProcessType");
+            return result instanceof Integer ? (Integer) result : -1;
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
+    private static int readOplusIntMethod(Object receiver, String methodName, int fallback) {
+        if (receiver == null) {
+            return fallback;
+        }
+        try {
+            Object result = ModernHookBridge.callMethod(receiver, methodName);
+            return result instanceof Integer ? (Integer) result : fallback;
+        } catch (Throwable ignored) {
+            return fallback;
+        }
+    }
+
+    private static boolean readOplusBooleanMethod(Object receiver, String methodName,
+            boolean fallback) {
+        if (receiver == null) {
+            return fallback;
+        }
+        try {
+            Object result = ModernHookBridge.callMethod(receiver, methodName);
+            return result instanceof Boolean ? (Boolean) result : fallback;
+        } catch (Throwable ignored) {
+            return fallback;
+        }
+    }
+
+    private static Context resolveOplusHookContext(Object receiver, View fallbackView) {
+        if (receiver != null) {
+            try {
+                Object field = ModernHookBridge.getObjectField(receiver, "mContext");
+                if (field instanceof Context) {
+                    return (Context) field;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (fallbackView != null && fallbackView.getContext() != null) {
+            return fallbackView.getContext();
+        }
+        return systemUiContext;
+    }
+
+    static void hookOplusWorkshopDirectDoze(ClassLoader classLoader) {
+        boolean maskHooked = false;
+        boolean forceOffHooked = false;
+        Class<?> aodDisplayUtilClass = null;
+        try {
+            aodDisplayUtilClass = ModernHookBridge.findClass(OPLUS_AOD_DISPLAY_UTIL, classLoader);
+        } catch (Throwable t) {
+            PixelAodLog.log("OPlus AODDisplayUtil not found for Workshop direct DOZE", t);
+        }
+        final Class<?> resolvedDisplayUtilClass = aodDisplayUtilClass;
+        try {
+            Class<?> maskAnimClass = ModernHookBridge.findClass(
+                    OPLUS_AOD_MASK_ANIM_CONTROLLER, classLoader);
+            ModernHookBridge.hookBefore(maskAnimClass, "addMaskOffForRealAodAnimation", param -> {
+                if (param.args == null || param.args.length < 2
+                        || !(param.args[1] instanceof View)) {
+                    return;
+                }
+                View maskView = (View) param.args[1];
+                Context context = resolveOplusHookContext(param.thisObject, maskView);
+                if (context == null) {
+                    return;
+                }
+                boolean moduleEnabled = PixelAodSettings.getBoolean(
+                        context, PixelAodSettings.KEY_MODULE_ENABLED, true);
+                boolean customAodEnabled = PixelAodSettings.getBoolean(
+                        context, PixelAodSettings.KEY_CUSTOM_AOD, true);
+                int processType = readOplusAodProcessType(resolvedDisplayUtilClass, context);
+                boolean proximityBlocked = PixelAodClockView.isPocketGuardActive();
+                NativeAodAvailabilityAdapter.Decision nativeAod =
+                        NativeAodAvailabilityAdapter.read(context, true);
+                boolean nativeAodEligible =
+                        nativeAod.configuredEligible && nativeAod.scheduleWindowEligible;
+                boolean ambientDenied =
+                        PixelAodRuntimeState.vendorAmbientSuppressionSnapshot().baseAodDenied();
+                if (!WorkshopDirectDozePolicy.shouldSuppressMaskOffForRealAod(
+                        moduleEnabled, customAodEnabled, processType, proximityBlocked,
+                        nativeAodEligible, ambientDenied)) {
+                    return;
+                }
+                // Redirect mask-in/mask-out alpha animation to a detached dummy View so all
+                // ColorOS AnimatorSet callbacks (startShow, brightness, setBlockRequestState)
+                // still execute on schedule without painting an opaque black veil over the clock.
+                param.args[1] = new View(maskView.getContext());
+                PixelAodLog.i("redirected OPlus Workshop mask-off-for-real-AOD animation"
+                        + " to dummy view processType=" + processType);
+            }, long.class, View.class);
+            maskHooked = true;
+        } catch (Throwable t) {
+            PixelAodLog.log("failed to hook OplusAODMaskAnimController#addMaskOffForRealAodAnimation",
+                    t);
+        }
+        if (resolvedDisplayUtilClass != null) {
+            try {
+                ModernHookBridge.hookBefore(resolvedDisplayUtilClass,
+                        "updateDisplayStateWithoutAodClientPolicy", param -> {
+                    if (param.args == null || param.args.length == 0
+                            || !(param.args[0] instanceof String)) {
+                        return;
+                    }
+                    String reason = (String) param.args[0];
+                    Context context = resolveOplusHookContext(param.thisObject, null);
+                    if (context == null) {
+                        return;
+                    }
+                    boolean moduleEnabled = PixelAodSettings.getBoolean(
+                            context, PixelAodSettings.KEY_MODULE_ENABLED, true);
+                    boolean customAodEnabled = PixelAodSettings.getBoolean(
+                            context, PixelAodSettings.KEY_CUSTOM_AOD, true);
+                    int processType = readOplusIntMethod(
+                            param.thisObject, "getAODProcessType", -1);
+                    int deviceDisplayState = readOplusIntMethod(
+                            param.thisObject, "getDeviceDisplayState", Display.STATE_UNKNOWN);
+                    boolean dreaming = readOplusBooleanMethod(
+                            param.thisObject, "isDreaming", false);
+                    boolean interactive = PixelAodClockView.isDeviceInteractive(context);
+                    boolean proximityBlocked = PixelAodClockView.isPocketGuardActive();
+                    NativeAodAvailabilityAdapter.Decision nativeAod =
+                            NativeAodAvailabilityAdapter.read(context, true);
+                    boolean nativeAodEligible =
+                            nativeAod.configuredEligible && nativeAod.scheduleWindowEligible;
+                    boolean ambientDenied =
+                            PixelAodRuntimeState.vendorAmbientSuppressionSnapshot()
+                                    .baseAodDenied();
+                    if (!WorkshopDirectDozePolicy.shouldSkipForceOffPulse(
+                            reason, moduleEnabled, customAodEnabled, processType,
+                            deviceDisplayState, dreaming, interactive, proximityBlocked,
+                            nativeAodEligible, ambientDenied,
+                            workshopForceOffSkippedForSession)) {
+                        return;
+                    }
+                    workshopForceOffSkippedForSession = true;
+                    workshopForceOffPending = true;
+                    final int generation = ++workshopForceOffGeneration;
+                    final Object displayUtil = param.thisObject;
+                    MAIN.postDelayed(() -> {
+                        if (generation != workshopForceOffGeneration) {
+                            return;
+                        }
+                        boolean interactiveNow = PixelAodClockView.isDeviceInteractive(context);
+                        int stateNow = readOplusIntMethod(
+                                displayUtil, "getDeviceDisplayState", Display.STATE_UNKNOWN);
+                        if (!WorkshopDirectDozePolicy.shouldReplayForceOffFallback(
+                                workshopForceOffPending, interactiveNow, stateNow)) {
+                            workshopForceOffPending = false;
+                            return;
+                        }
+                        workshopForceOffPending = false;
+                        try {
+                            ModernHookBridge.callMethod(displayUtil,
+                                    "updateDisplayStateWithoutAodClientPolicy",
+                                    WorkshopDirectDozePolicy.FALLBACK_REPLAY_REASON);
+                            PixelAodLog.i("replayed OPlus Workshop force-OFF fallback:"
+                                    + " DOZE did not follow within "
+                                    + WorkshopDirectDozePolicy.FORCE_OFF_FALLBACK_MILLIS + "ms");
+                        } catch (Throwable t) {
+                            PixelAodLog.log("failed to replay OPlus Workshop force-OFF fallback",
+                                    t);
+                        }
+                    }, WorkshopDirectDozePolicy.FORCE_OFF_FALLBACK_MILLIS);
+                    PixelAodLog.i("skipped OPlus Workshop force-OFF pulse for direct ON->DOZE"
+                            + " reason=" + reason
+                            + " processType=" + processType
+                            + " displayState=" + deviceDisplayState);
+                    param.setResult(null);
+                }, String.class);
+                forceOffHooked = true;
+            } catch (Throwable t) {
+                PixelAodLog.log(
+                        "failed to hook AODDisplayUtil#updateDisplayStateWithoutAodClientPolicy",
+                        t);
+            }
+        }
+        PixelAodLog.i("installed OPlus Workshop direct DOZE hooks maskHooked=" + maskHooked
+                + " forceOffHooked=" + forceOffHooked);
+    }
+
     private static boolean skipEntryPanelOff(DreamService dream) {
         if (replayingEntryPanelOff) {
             return false;
@@ -3814,6 +4027,7 @@ final class PixelAodHook {
                         // in SystemUI. The active controller's main-thread path therefore arms
                         // the existing Pixel host synchronously before observer/plugin work.
                         ActiveClockRendererController.prepareAodToLockscreenTransition(source);
+                        resetWorkshopDirectDozeSession();
                         clearPendingSleepOrigin(source + "#wake");
                     });
                     hooks++;
@@ -3824,6 +4038,7 @@ final class PixelAodHook {
                 }
                 ModernHookBridge.hookBefore(method, param -> {
                     String source = "WakefulnessLifecycle#dispatchStartedGoingToSleep";
+                    resetWorkshopDirectDozeSession();
                     beginVendorScreenOffAnimationTransition(source);
                     Context context = systemUiContext;
                     boolean keyguardLocked = false;

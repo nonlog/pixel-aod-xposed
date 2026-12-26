@@ -74,4 +74,8 @@ final class PixelAodLifecycleHookInstaller {
     static void installDreamDozeStateObserver() {
         PixelAodHook.hookDreamServiceDozeScreenStateObserver();
     }
+
+    static void installWorkshopDirectDoze(ClassLoader classLoader) {
+        PixelAodHook.hookOplusWorkshopDirectDoze(classLoader);
+    }
 }
