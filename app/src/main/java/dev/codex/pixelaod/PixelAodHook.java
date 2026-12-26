@@ -3148,6 +3148,8 @@ final class PixelAodHook {
                 if (requestedState != Display.STATE_OFF) {
                     entryPanelOffPending = false;
                 } else {
+                    boolean workshopOwnedSession = isWorkshopSessionActive()
+                            || workshopStateOnHoldActive || workshopForceOffPending;
                     workshopStateOnHoldActive = false;
                     workshopLastVendorLowPowerState = Display.STATE_UNKNOWN;
                     if (param.thisObject instanceof DreamService
@@ -3157,6 +3159,9 @@ final class PixelAodHook {
                             && skipEntryPanelOff((DreamService) param.thisObject)) {
                         param.setResult(null);
                         return;
+                    }
+                    if (workshopOwnedSession) {
+                        resetWorkshopDirectDozeSession();
                     }
                 }
                 if (WorkshopDirectDozePolicy.isLowPowerDozeState(requestedState)) {
@@ -3421,6 +3426,7 @@ final class PixelAodHook {
                 // Redirect mask-in/mask-out alpha animation to a detached dummy View so all
                 // ColorOS AnimatorSet callbacks (startShow, brightness, setBlockRequestState)
                 // still execute on schedule without painting an opaque black veil over the clock.
+                resetWorkshopDirectDozeSession();
                 workshopMaskSuppressedSessionGen = workshopSessionGeneration;
                 param.args[1] = new View(maskView.getContext());
                 PixelAodLog.i("redirected OPlus Workshop mask-off-for-real-AOD animation"
@@ -3475,6 +3481,19 @@ final class PixelAodHook {
                             maskSuppressedInSession, pixelAodReady, processType,
                             deviceDisplayState, dreaming, interactive, proximityBlocked,
                             nativeAodEligible, ambientDenied, alreadySkippedForSession)) {
+                        if (WorkshopDirectDozePolicy.MASK_OFF_IN_ANIM_END_REASON.equals(reason)) {
+                            PixelAodLog.i("OPlus Workshop force-OFF pulse not skipped"
+                                    + " maskSuppressed=" + maskSuppressedInSession
+                                    + " pixelAodReady=" + pixelAodReady
+                                    + " processType=" + processType
+                                    + " displayState=" + deviceDisplayState
+                                    + " dreaming=" + dreaming
+                                    + " interactive=" + interactive
+                                    + " proximityBlocked=" + proximityBlocked
+                                    + " nativeAodEligible=" + nativeAodEligible
+                                    + " ambientDenied=" + ambientDenied
+                                    + " alreadySkipped=" + alreadySkippedForSession);
+                        }
                         return;
                     }
                     workshopForceOffSkippedSessionGen = sessionGen;
@@ -4162,7 +4181,6 @@ final class PixelAodHook {
                 }
                 ModernHookBridge.hookBefore(method, param -> {
                     String source = "WakefulnessLifecycle#dispatchStartedGoingToSleep";
-                    resetWorkshopDirectDozeSession();
                     beginVendorScreenOffAnimationTransition(source);
                     Context context = systemUiContext;
                     boolean keyguardLocked = false;
