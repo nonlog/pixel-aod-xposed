@@ -4,6 +4,7 @@ import android.view.Display;
 
 import org.junit.Test;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -114,52 +115,110 @@ public class WorkshopDirectDozePolicyTest {
     }
 
     @Test
-    public void holdsStateOnOnlyForBoundedEnergySavingWorkshopSession() {
-        assertTrue(WorkshopDirectDozePolicy.shouldHoldStateOnForEnergySavingAod(
+    public void holdsStateOnForEnergySavingChargingScheduledAndAllDayWorkshopAod() {
+        // Unplugged energy-saving: hold with bounded safety cap
+        assertTrue(WorkshopDirectDozePolicy.shouldHoldStateOnForWorkshopAod(
                 Display.STATE_DOZE, true, true, true, MODE_ENERGY,
-                false, false, false, true, false, false, false));
-        assertTrue(WorkshopDirectDozePolicy.shouldHoldStateOnForEnergySavingAod(
+                false, false, 50, false, false, true, false, false, false));
+        assertTrue(WorkshopDirectDozePolicy.shouldHoldStateOnForWorkshopAod(
                 Display.STATE_DOZE_SUSPEND, true, true, true, MODE_ENERGY,
-                false, false, false, true, false, false, false));
-        assertFalse(WorkshopDirectDozePolicy.shouldHoldStateOnForEnergySavingAod(
-                Display.STATE_OFF, true, true, true, MODE_ENERGY,
-                false, false, false, true, false, false, false));
-        assertFalse(WorkshopDirectDozePolicy.shouldHoldStateOnForEnergySavingAod(
-                Display.STATE_ON, true, true, true, MODE_ENERGY,
-                false, false, false, true, false, false, false));
-        assertFalse(WorkshopDirectDozePolicy.shouldHoldStateOnForEnergySavingAod(
-                Display.STATE_UNKNOWN, true, true, true, MODE_ENERGY,
-                false, false, false, true, false, false, false));
-        assertFalse(WorkshopDirectDozePolicy.shouldHoldStateOnForEnergySavingAod(
+                false, false, 50, false, false, true, false, false, false));
+        assertTrue(WorkshopDirectDozePolicy.shouldUseBoundedHoldSafetyCap(
+                MODE_ENERGY, false));
+
+        // Plugged energy-saving with charging hold: continuous uncapped hold
+        assertTrue(WorkshopDirectDozePolicy.shouldHoldStateOnForWorkshopAod(
+                Display.STATE_DOZE_SUSPEND, true, true, true, MODE_ENERGY,
+                true, true, 50, false, false, true, false, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldUseBoundedHoldSafetyCap(
+                MODE_ENERGY, true));
+
+        // Unplugged all-day and scheduled: continuous uncapped hold when battery >= 10%
+        assertTrue(WorkshopDirectDozePolicy.shouldHoldStateOnForWorkshopAod(
                 Display.STATE_DOZE, true, true, true, MODE_ALL_DAY,
-                false, false, false, true, false, false, false));
-        assertFalse(WorkshopDirectDozePolicy.shouldHoldStateOnForEnergySavingAod(
+                false, false, 10, false, false, true, false, false, false));
+        assertTrue(WorkshopDirectDozePolicy.shouldHoldStateOnForWorkshopAod(
+                Display.STATE_DOZE_SUSPEND, true, true, true, MODE_SCHEDULED,
+                false, false, -1, false, false, true, false, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldUseBoundedHoldSafetyCap(
+                MODE_ALL_DAY, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldUseBoundedHoldSafetyCap(
+                MODE_SCHEDULED, false));
+
+        // Low battery (<10%) while unplugged blocks hold; plugged allows hold
+        assertFalse(WorkshopDirectDozePolicy.shouldHoldStateOnForWorkshopAod(
+                Display.STATE_DOZE, true, true, true, MODE_ALL_DAY,
+                false, false, 9, false, false, true, false, false, false));
+        assertTrue(WorkshopDirectDozePolicy.shouldHoldStateOnForWorkshopAod(
+                Display.STATE_DOZE, true, true, true, MODE_ALL_DAY,
+                true, false, 9, false, false, true, false, false, false));
+
+        // Safety gates block hold
+        assertFalse(WorkshopDirectDozePolicy.shouldHoldStateOnForWorkshopAod(
+                Display.STATE_OFF, true, true, true, MODE_ENERGY,
+                false, false, 50, false, false, true, false, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldHoldStateOnForWorkshopAod(
+                Display.STATE_ON, true, true, true, MODE_ENERGY,
+                false, false, 50, false, false, true, false, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldHoldStateOnForWorkshopAod(
+                Display.STATE_UNKNOWN, true, true, true, MODE_ENERGY,
+                false, false, 50, false, false, true, false, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldHoldStateOnForWorkshopAod(
+                Display.STATE_DOZE, true, true, false, MODE_ALL_DAY,
+                false, false, 50, false, false, true, false, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldHoldStateOnForWorkshopAod(
+                Display.STATE_DOZE, true, true, true, "native-unspecified",
+                false, false, 50, false, false, true, false, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldHoldStateOnForWorkshopAod(
+                Display.STATE_DOZE, true, true, true, MODE_ALL_DAY,
+                false, false, 50, true, false, true, false, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldHoldStateOnForWorkshopAod(
+                Display.STATE_DOZE, true, true, true, MODE_ALL_DAY,
+                false, false, 50, false, true, true, false, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldHoldStateOnForWorkshopAod(
                 Display.STATE_DOZE, true, true, true, MODE_SCHEDULED,
-                false, false, false, true, false, false, false));
-        assertFalse(WorkshopDirectDozePolicy.shouldHoldStateOnForEnergySavingAod(
-                Display.STATE_DOZE, true, true, true, MODE_ENERGY,
-                true, false, false, true, false, false, false));
-        assertFalse(WorkshopDirectDozePolicy.shouldHoldStateOnForEnergySavingAod(
-                Display.STATE_DOZE, true, true, false, MODE_ENERGY,
-                false, false, false, true, false, false, false));
-        assertFalse(WorkshopDirectDozePolicy.shouldHoldStateOnForEnergySavingAod(
-                Display.STATE_DOZE, true, true, true, MODE_ENERGY,
-                false, true, false, true, false, false, false));
-        assertFalse(WorkshopDirectDozePolicy.shouldHoldStateOnForEnergySavingAod(
-                Display.STATE_DOZE, true, true, true, MODE_ENERGY,
-                false, false, true, true, false, false, false));
-        assertFalse(WorkshopDirectDozePolicy.shouldHoldStateOnForEnergySavingAod(
-                Display.STATE_DOZE, true, true, true, MODE_ENERGY,
-                false, false, false, false, false, false, false));
-        assertFalse(WorkshopDirectDozePolicy.shouldHoldStateOnForEnergySavingAod(
-                Display.STATE_DOZE, true, true, true, MODE_ENERGY,
-                false, false, false, true, true, false, false));
-        assertFalse(WorkshopDirectDozePolicy.shouldHoldStateOnForEnergySavingAod(
-                Display.STATE_DOZE, true, true, true, MODE_ENERGY,
-                false, false, false, true, false, true, false));
-        assertFalse(WorkshopDirectDozePolicy.shouldHoldStateOnForEnergySavingAod(
-                Display.STATE_DOZE, true, true, true, MODE_ENERGY,
-                false, false, false, true, false, false, true));
+                false, false, 50, false, false, false, false, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldHoldStateOnForWorkshopAod(
+                Display.STATE_DOZE, true, true, true, MODE_ALL_DAY,
+                false, false, 50, false, false, true, true, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldHoldStateOnForWorkshopAod(
+                Display.STATE_DOZE, true, true, true, MODE_ALL_DAY,
+                false, false, 50, false, false, true, false, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldHoldStateOnForWorkshopAod(
+                Display.STATE_DOZE, true, true, true, MODE_ALL_DAY,
+                false, false, 50, false, false, true, false, false, true));
+    }
+
+    @Test
+    public void keepsStateOnAcrossVendorOffOnlyForChargingOrBriefHoldAndRespectsExitGuards() {
+        assertTrue(WorkshopDirectDozePolicy.shouldKeepStateOnInsteadOfVendorOff(
+                true, true, true, true, MODE_ENERGY,
+                true, true, 50, false, false, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldKeepStateOnInsteadOfVendorOff(
+                false, true, true, true, MODE_ENERGY,
+                true, true, 50, false, false, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldKeepStateOnInsteadOfVendorOff(
+                true, false, true, true, MODE_ENERGY,
+                false, false, 50, false, false, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldKeepStateOnInsteadOfVendorOff(
+                true, true, true, true, MODE_ENERGY,
+                true, true, 50, false, true, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldKeepStateOnInsteadOfVendorOff(
+                true, true, true, true, MODE_SCHEDULED,
+                false, false, 50, false, false, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldKeepStateOnInsteadOfVendorOff(
+                true, true, true, true, MODE_ENERGY,
+                false, false, 8, false, false, true, false));
+        assertEquals(Display.STATE_OFF, WorkshopDirectDozePolicy.releaseStateForContinuousHoldExit(
+                false, false, false, Display.STATE_DOZE_SUSPEND));
+        assertEquals(Display.STATE_OFF, WorkshopDirectDozePolicy.releaseStateForContinuousHoldExit(
+                true, true, false, Display.STATE_DOZE_SUSPEND));
+        assertEquals(Display.STATE_OFF, WorkshopDirectDozePolicy.releaseStateForContinuousHoldExit(
+                true, false, true, Display.STATE_DOZE_SUSPEND));
+        assertEquals(Display.STATE_DOZE, WorkshopDirectDozePolicy.releaseStateForContinuousHoldExit(
+                true, false, false, Display.STATE_DOZE));
+        assertEquals(Display.STATE_DOZE_SUSPEND, WorkshopDirectDozePolicy.releaseStateForContinuousHoldExit(
+                true, false, false, Display.STATE_UNKNOWN));
     }
 
     @Test

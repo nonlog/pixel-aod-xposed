@@ -26,6 +26,7 @@ final class PowerSavingAodController {
     private static volatile Context appContext;
     private static volatile boolean batteryStateKnown;
     private static volatile boolean plugged;
+    private static volatile int batteryPercent = -1;
     private static volatile boolean nativeTimeoutHeld;
     private static volatile WeakReference<Object> lastClockLayout = new WeakReference<>(null);
     private static volatile WeakReference<Object> lastUpdateManager = new WeakReference<>(null);
@@ -47,6 +48,10 @@ final class PowerSavingAodController {
 
     static boolean isPlugged() {
         return plugged;
+    }
+
+    static int getBatteryPercent() {
+        return batteryPercent;
     }
 
     static boolean isChargingHoldRequested(Context context) {
@@ -248,14 +253,27 @@ final class PowerSavingAodController {
             return;
         }
         boolean next = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
+        int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+        int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+        int nextPercent = (level >= 0 && scale > 0) ? (level * 100) / scale : -1;
+        boolean lowBatteryEdge = nextPercent >= 0
+                && (batteryPercent < 0
+                        || (batteryPercent < WorkshopDirectDozePolicy.LOW_BATTERY_HOLD_MIN_PERCENT)
+                                != (nextPercent < WorkshopDirectDozePolicy.LOW_BATTERY_HOLD_MIN_PERCENT));
         boolean changed = !batteryStateKnown || plugged != next;
         batteryStateKnown = true;
         plugged = next;
-        if (!changed) {
-            return;
+        if (nextPercent >= 0) {
+            batteryPercent = nextPercent;
         }
-        PixelAodLog.i("Power Saving AOD charging edge plugged=" + next + " source=" + source);
-        reconcile(source);
+        if (changed) {
+            PixelAodLog.i("Power Saving AOD charging edge plugged=" + next
+                    + " batteryPercent=" + batteryPercent + " source=" + source);
+            reconcile(source);
+        }
+        if (changed || lowBatteryEdge) {
+            PixelAodHook.onWorkshopHoldConditionChanged(appContext, source);
+        }
     }
 
     private static void reconcile(String source) {

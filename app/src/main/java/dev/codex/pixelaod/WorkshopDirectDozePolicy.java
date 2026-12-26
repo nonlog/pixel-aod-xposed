@@ -4,7 +4,8 @@ import android.view.Display;
 
 /**
  * Pure decision gates for ColorOS Workshop AOD direct ON -> DOZE handoff and zero-LP1
- * energy-saving AOD state-ON hold (covering both lockscreen 2002 and desktop/app 2001).
+ * state-ON hold (covering lockscreen 2002, desktop/app 2001, power-saving, charging,
+ * scheduled, and all-day modes).
  */
 final class WorkshopDirectDozePolicy {
     static final int PROCESS_TYPE_WORKSHOP_NORMAL = 2001;
@@ -12,9 +13,13 @@ final class WorkshopDirectDozePolicy {
     static final String MASK_OFF_IN_ANIM_END_REASON = "onMaskOffForRealAodInAnimationEnd";
     static final String FALLBACK_REPLAY_REASON = "workshopDirectDozeFallback";
     static final String ON_TO_DOZE_SUSPEND_TRANSIT_REASON = "ONToDozeSuspendTransit";
+    static final String DISPLAY_MODE_ALL_DAY = "all-day";
+    static final String DISPLAY_MODE_SCHEDULED = "scheduled";
     static final long FORCE_OFF_FALLBACK_MILLIS = 1_200L;
     static final long ENERGY_SAVING_HOLD_ON_MAX_MILLIS = 12_000L;
+    static final long CONTINUOUS_HOLD_GUARD_POLL_MILLIS = 30_000L;
     static final long POST_TERMINAL_OFF_STALE_DOZE_WINDOW_MILLIS = 600L;
+    static final int LOW_BATTERY_HOLD_MIN_PERCENT = 10;
 
     private WorkshopDirectDozePolicy() {
     }
@@ -26,6 +31,15 @@ final class WorkshopDirectDozePolicy {
 
     static boolean isLowPowerDozeState(int state) {
         return state == Display.STATE_DOZE || state == Display.STATE_DOZE_SUSPEND;
+    }
+
+    static boolean isContinuousDisplayMode(String nativeDisplayMode) {
+        return DISPLAY_MODE_ALL_DAY.equals(nativeDisplayMode)
+                || DISPLAY_MODE_SCHEDULED.equals(nativeDisplayMode);
+    }
+
+    static boolean isLowBatteryUnplugged(boolean plugged, int batteryPercent) {
+        return !plugged && batteryPercent >= 0 && batteryPercent < LOW_BATTERY_HOLD_MIN_PERCENT;
     }
 
     static boolean shouldSuppressMaskOffForRealAod(boolean moduleEnabled,
@@ -61,17 +75,50 @@ final class WorkshopDirectDozePolicy {
         return !workshopSessionActive && !replayingWorkshopFallback;
     }
 
-    static boolean shouldHoldStateOnForEnergySavingAod(int requestedState,
+    static boolean shouldUseBoundedHoldSafetyCap(String nativeDisplayMode,
+            boolean chargingContinuousHold) {
+        return PowerSavingAodPolicy.isEnergySavingMode(nativeDisplayMode)
+                && !chargingContinuousHold;
+    }
+
+    static boolean shouldHoldStateOnForWorkshopAod(int requestedState,
             boolean moduleEnabled, boolean customAodEnabled, boolean workshopSessionActive,
-            String nativeDisplayMode, boolean chargingContinuousHold, boolean interactive,
-            boolean proximityBlocked, boolean nativeAodEligible, boolean ambientDenied,
-            boolean holdTimedOut, boolean replayingHoldRelease) {
-        return isLowPowerDozeState(requestedState)
-                && moduleEnabled && customAodEnabled && workshopSessionActive
-                && PowerSavingAodPolicy.isEnergySavingMode(nativeDisplayMode)
-                && !chargingContinuousHold
+            String nativeDisplayMode, boolean plugged, boolean chargingContinuousHold,
+            int batteryPercent, boolean interactive, boolean proximityBlocked,
+            boolean nativeAodEligible, boolean ambientDenied, boolean holdTimedOut,
+            boolean replayingHoldRelease) {
+        if (!isLowPowerDozeState(requestedState)
+                || !moduleEnabled || !customAodEnabled || !workshopSessionActive
+                || interactive || proximityBlocked || !nativeAodEligible || ambientDenied
+                || holdTimedOut || replayingHoldRelease
+                || isLowBatteryUnplugged(plugged, batteryPercent)) {
+            return false;
+        }
+        return PowerSavingAodPolicy.isEnergySavingMode(nativeDisplayMode)
+                || isContinuousDisplayMode(nativeDisplayMode)
+                || chargingContinuousHold;
+    }
+
+    static boolean shouldKeepStateOnInsteadOfVendorOff(boolean workshopStateOnHoldActive,
+            boolean shouldKeepNativeDozeAlive, boolean moduleEnabled, boolean customAodEnabled,
+            String nativeDisplayMode, boolean plugged, boolean chargingContinuousHold,
+            int batteryPercent, boolean interactive, boolean proximityBlocked,
+            boolean nativeAodEligible, boolean ambientDenied) {
+        return workshopStateOnHoldActive && shouldKeepNativeDozeAlive
+                && moduleEnabled && customAodEnabled
                 && !interactive && !proximityBlocked && nativeAodEligible && !ambientDenied
-                && !holdTimedOut && !replayingHoldRelease;
+                && !isLowBatteryUnplugged(plugged, batteryPercent)
+                && (chargingContinuousHold
+                        || PowerSavingAodPolicy.isEnergySavingMode(nativeDisplayMode));
+    }
+
+    static int releaseStateForContinuousHoldExit(boolean nativeAodEligible,
+            boolean ambientDenied, boolean proximityBlocked, int lastVendorLowPowerState) {
+        if (!nativeAodEligible || ambientDenied || proximityBlocked) {
+            return Display.STATE_OFF;
+        }
+        return isLowPowerDozeState(lastVendorLowPowerState)
+                ? lastVendorLowPowerState : Display.STATE_DOZE_SUSPEND;
     }
 
     static boolean shouldReleaseStateOnHoldOnTimeout(boolean stateOnHoldActive,
