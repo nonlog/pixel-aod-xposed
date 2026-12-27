@@ -639,6 +639,8 @@ final class PixelUdfpsController {
                         + " source=" + source);
                 setPressedTouchState(uiMech, fingerDown,
                         source + "#stable-pressed-touch");
+                PixelAodHook.onWorkshopFpTouchChanged(fingerDown,
+                        "Pixel UDFPS " + methodName);
                 if (fingerDown) {
                     PixelAodHook.clearFodNativeTimeoutHide("Pixel UDFPS explicit touch");
                 }

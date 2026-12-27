@@ -23,6 +23,8 @@ final class PanoramicAodHardwareBridge {
     static final int PANEL_FEATURE_LONGRUI_AOD_PANORAMIC = 4;
     static final String PROCESS_TYPE_PANORAMIC_AOD_REASON = "PROCESS_TYPE_PANORAMIC_AOD";
 
+    private static final String CLASS_AOD_DISPLAY_UTIL =
+            "com.oplus.systemui.aod.display.AODDisplayUtil";
     private static final String CLASS_SMOOTH_TRANSITION_CONTROLLER =
             "com.oplus.systemui.aod.display.SmoothTransitionController";
     private static final String CLASS_SMOOTH_TRANSITION_UI_STATE =
@@ -218,6 +220,48 @@ final class PanoramicAodHardwareBridge {
             PixelAodLog.log("failed to hook OplusWorkShopAODLightController initial clamp", t);
             return false;
         }
+    }
+
+    static boolean preApplyInitialDozeBrightnessFromContext(Context context, String reason) {
+        if (context == null || !hardwareChannelArmed || !shouldArmForContext(context)) {
+            return false;
+        }
+        Object util = resolveAodDisplayUtil(context, null);
+        return preApplyInitialDozeBrightness(context, util, reason);
+    }
+
+    static boolean preApplyCurrentScreenBrightnessForDesktopDimming(Context context,
+            Object aodDisplayUtil, Object fallbackDreamService, String reason) {
+        if (context == null || !hardwareChannelArmed || !shouldArmForContext(context)) {
+            return false;
+        }
+        Object util = resolveAodDisplayUtil(context, aodDisplayUtil);
+        if (util == null && fallbackDreamService == null) {
+            return false;
+        }
+        ClassLoader loader = cachedClassLoader;
+        if (loader == null && util != null) {
+            loader = util.getClass().getClassLoader();
+        }
+        if (loader == null && fallbackDreamService != null) {
+            loader = fallbackDreamService.getClass().getClassLoader();
+        }
+        int currentScreen = readCurrentScreenBrightness(context);
+        float maxScreen = readNormalMaxScreenBrightness(loader, currentScreen);
+        float holdFloat = WorkshopDirectDozePolicy.resolveDesktopDimmingHoldBrightnessFloat(
+                currentScreen, maxScreen);
+        if (Float.isNaN(holdFloat)) {
+            return false;
+        }
+        boolean applied = applyDozeScreenBrightnessFloat(util, fallbackDreamService, holdFloat);
+        if (applied) {
+            PixelAodLog.i("held current screen brightness for 2001 desktop dimming"
+                    + " reason=" + reason
+                    + " holdFloat=" + holdFloat
+                    + " currentScreen=" + currentScreen
+                    + " maxScreen=" + maxScreen);
+        }
+        return applied;
     }
 
     static boolean preApplyInitialDozeBrightness(Context context, Object aodDisplayUtil,
@@ -536,22 +580,55 @@ final class PanoramicAodHardwareBridge {
         }
     }
 
+    private static Object resolveAodDisplayUtil(Context context, Object existing) {
+        if (existing != null) {
+            return existing;
+        }
+        if (context == null) {
+            return null;
+        }
+        ClassLoader loader = cachedClassLoader;
+        if (loader == null) {
+            loader = context.getClassLoader();
+        }
+        if (loader == null) {
+            return null;
+        }
+        try {
+            Class<?> utilClass = ModernHookBridge.findClass(CLASS_AOD_DISPLAY_UTIL, loader);
+            Method getInstance = findMethodInHierarchy(utilClass, "getInstance", Context.class);
+            return getInstance != null ? getInstance.invoke(null, context) : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     private static boolean applyDozeScreenBrightnessFloat(Object aodDisplayUtil, float brightness) {
-        if (aodDisplayUtil == null) {
+        return applyDozeScreenBrightnessFloat(aodDisplayUtil, null, brightness);
+    }
+
+    private static boolean applyDozeScreenBrightnessFloat(Object aodDisplayUtil,
+            Object fallbackDreamService, float brightness) {
+        Object dozeService = null;
+        if (aodDisplayUtil != null) {
+            try {
+                Field dozeServiceField = findFieldInHierarchy(
+                        aodDisplayUtil.getClass(), "mDozeService");
+                if (dozeServiceField != null) {
+                    Object ref = dozeServiceField.get(aodDisplayUtil);
+                    dozeService = ref instanceof WeakReference<?>
+                            ? ((WeakReference<?>) ref).get() : ref;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (dozeService == null) {
+            dozeService = fallbackDreamService;
+        }
+        if (dozeService == null) {
             return false;
         }
         try {
-            Field dozeServiceField = findFieldInHierarchy(
-                    aodDisplayUtil.getClass(), "mDozeService");
-            if (dozeServiceField == null) {
-                return false;
-            }
-            Object ref = dozeServiceField.get(aodDisplayUtil);
-            Object dozeService = ref instanceof WeakReference<?>
-                    ? ((WeakReference<?>) ref).get() : ref;
-            if (dozeService == null) {
-                return false;
-            }
             Method setFloat = findMethodInHierarchy(
                     dozeService.getClass(), "setDozeScreenBrightness", float.class);
             if (setFloat == null) {

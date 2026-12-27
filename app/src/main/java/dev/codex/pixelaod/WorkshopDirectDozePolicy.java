@@ -23,10 +23,13 @@ final class WorkshopDirectDozePolicy {
     static final long POST_TERMINAL_OFF_STALE_DOZE_WINDOW_MILLIS = 600L;
     static final int LOW_BATTERY_HOLD_MIN_PERCENT = 10;
     static final int PANORAMIC_SMT_HOLD_LOCKSCREEN_MILLIS = 250;
-    static final int PANORAMIC_SMT_HOLD_DESKTOP_MILLIS = 300;
+    static final int PANORAMIC_SMT_HOLD_DESKTOP_MILLIS = 200;
     static final long PANORAMIC_FORCE_OFF_DELAY_MILLIS = 50L;
     static final int DEFAULT_WORKSHOP_DARK_LEVEL = 32;
     static final int DEFAULT_WORKSHOP_LIGHT_LEVEL = 71;
+    static final float DEFAULT_PRE_DOZE_FP_ALPHA_CAP = 0.25f;
+    static final float MIN_PRE_DOZE_FP_ALPHA_CAP = 0.08f;
+    static final float MAX_PRE_DOZE_FP_ALPHA_CAP = 0.45f;
 
     private WorkshopDirectDozePolicy() {
     }
@@ -186,7 +189,10 @@ final class WorkshopDirectDozePolicy {
 
     static boolean shouldSkipSmtFpHide(boolean hideInSmt, boolean maskSuppressedInSession,
             boolean panoramicChannelArmed, boolean interactive, boolean proximityBlocked) {
-        return hideInSmt && maskSuppressedInSession && !panoramicChannelArmed
+        // Keep the fingerprint icon continuously visible across ON -> DOZE in both
+        // Panoramic and non-Panoramic Workshop paths; pre-DOZE alpha clamping prevents
+        // any bright highlight flash without hiding and re-fading the icon.
+        return hideInSmt && maskSuppressedInSession
                 && !interactive && !proximityBlocked;
     }
 
@@ -210,10 +216,71 @@ final class WorkshopDirectDozePolicy {
             boolean customAodEnabled, boolean panoramicChannelArmed, int aodProcessType,
             boolean interactive, boolean proximityBlocked,
             boolean nativeAodEligible, boolean ambientDenied) {
+        // Stock ColorOS returns false for Workshop 2001/2002 so the FP icon stays
+        // directly visible instead of disappearing for ~500ms and fading back in.
+        return false;
+    }
+
+    static boolean shouldHoldCurrentBrightnessDuringDesktopDimming(boolean moduleEnabled,
+            boolean customAodEnabled, boolean panoramicChannelArmed, int aodProcessType,
+            boolean interactive, boolean proximityBlocked,
+            boolean nativeAodEligible, boolean ambientDenied) {
         return moduleEnabled && customAodEnabled && panoramicChannelArmed
-                && isSupportedWorkshopProcessType(aodProcessType)
+                && aodProcessType == PROCESS_TYPE_WORKSHOP_NORMAL
                 && !interactive && !proximityBlocked
                 && nativeAodEligible && !ambientDenied;
+    }
+
+    static boolean shouldPreApplyDozeBrightnessAtDreamingStart(boolean moduleEnabled,
+            boolean customAodEnabled, boolean panoramicChannelArmed, int aodProcessType,
+            boolean interactive, boolean proximityBlocked,
+            boolean nativeAodEligible, boolean ambientDenied) {
+        return moduleEnabled && customAodEnabled && panoramicChannelArmed
+                && aodProcessType == PROCESS_TYPE_WORKSHOP_OFF_AFTER_DREAMING
+                && !interactive && !proximityBlocked
+                && nativeAodEligible && !ambientDenied;
+    }
+
+    static float resolveDesktopDimmingHoldBrightnessFloat(int currentScreenBrightness,
+            float maxScreenBrightness) {
+        if (currentScreenBrightness <= 0) {
+            return Float.NaN;
+        }
+        float ratio;
+        if (currentScreenBrightness <= 255) {
+            ratio = currentScreenBrightness / 255.0f;
+        } else if (maxScreenBrightness > 255.0f
+                && !Float.isNaN(maxScreenBrightness)
+                && !Float.isInfinite(maxScreenBrightness)) {
+            ratio = currentScreenBrightness / maxScreenBrightness;
+        } else {
+            ratio = 1.0f;
+        }
+        return Math.max(1.0f / 255.0f, Math.min(1.0f, ratio));
+    }
+
+    static boolean shouldClampFpAlphaDuringPanoramicTransition(boolean moduleEnabled,
+            boolean customAodEnabled, boolean panoramicChannelArmed,
+            boolean maskSuppressedInSession, int deviceDisplayState,
+            boolean interactive, boolean touchDown) {
+        return moduleEnabled && customAodEnabled && panoramicChannelArmed
+                && maskSuppressedInSession
+                && deviceDisplayState == Display.STATE_ON
+                && !interactive && !touchDown;
+    }
+
+    static float clampPreDozeFpBrightnessAlpha(float requestedAlpha,
+            float lastInteractiveAlpha) {
+        if (Float.isNaN(requestedAlpha) || Float.isInfinite(requestedAlpha)) {
+            return requestedAlpha;
+        }
+        float cap = DEFAULT_PRE_DOZE_FP_ALPHA_CAP;
+        if (!Float.isNaN(lastInteractiveAlpha) && !Float.isInfinite(lastInteractiveAlpha)
+                && lastInteractiveAlpha > 0.0f) {
+            cap = Math.max(MIN_PRE_DOZE_FP_ALPHA_CAP,
+                    Math.min(MAX_PRE_DOZE_FP_ALPHA_CAP, lastInteractiveAlpha));
+        }
+        return Math.min(requestedAlpha, cap);
     }
 
     static int resolvePanoramicSmtHoldDurationMillis(int requestedDurationMillis,

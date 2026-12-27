@@ -28,6 +28,8 @@ import java.lang.reflect.Method;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -50,6 +52,9 @@ final class PixelPeekNotificationController {
             Collections.synchronizedMap(new WeakHashMap<>());
     private static final Set<Class<?>> HOOKED_ANIMATION_END_LISTENER_CLASSES =
             Collections.synchronizedSet(new HashSet<>());
+    private static final LinkedHashSet<String> SHOWN_POSTING_SIGNATURES =
+            new LinkedHashSet<>();
+    private static volatile long lastScreenOffWallMs;
 
     private PixelPeekNotificationController() {
     }
@@ -70,9 +75,95 @@ final class PixelPeekNotificationController {
         return false;
     }
 
+    static void noteScreenOff(String source) {
+        lastScreenOffWallMs = System.currentTimeMillis();
+        PixelAodLog.log("Pixel peek noted screen-off timestamp=" + lastScreenOffWallMs
+                + " source=" + source);
+    }
+
+    static void noteScreenOn(String source) {
+        lastScreenOffWallMs = 0L;
+    }
+
+    private static boolean isSignatureAlreadyShown(String signature, State activeState) {
+        if (signature == null) {
+            return false;
+        }
+        if (activeState != null && signature.equals(activeState.activePostingSignature)) {
+            return false;
+        }
+        synchronized (SHOWN_POSTING_SIGNATURES) {
+            return SHOWN_POSTING_SIGNATURES.contains(signature);
+        }
+    }
+
+    private static void rememberShownPosting(StatusBarNotification sbn) {
+        if (sbn == null) {
+            return;
+        }
+        String signature = PixelPeekFreshnessPolicy.postingSignature(
+                sbn.getKey(), sbn.getPostTime());
+        if (signature == null) {
+            return;
+        }
+        synchronized (SHOWN_POSTING_SIGNATURES) {
+            SHOWN_POSTING_SIGNATURES.remove(signature);
+            SHOWN_POSTING_SIGNATURES.add(signature);
+            while (SHOWN_POSTING_SIGNATURES.size()
+                    > PixelPeekFreshnessPolicy.MAX_REMEMBERED_SHOWN_SIGNATURES) {
+                Iterator<String> it = SHOWN_POSTING_SIGNATURES.iterator();
+                if (!it.hasNext()) {
+                    break;
+                }
+                it.next();
+                it.remove();
+            }
+        }
+    }
+
+    private static String checkFreshnessRejection(StatusBarNotification sbn, State activeState) {
+        if (sbn == null) {
+            return "null-sbn";
+        }
+        long postTime = sbn.getPostTime();
+        long now = System.currentTimeMillis();
+        String signature = PixelPeekFreshnessPolicy.postingSignature(sbn.getKey(), postTime);
+        boolean alreadyShown = isSignatureAlreadyShown(signature, activeState);
+        return PixelPeekFreshnessPolicy.rejectionReason(
+                postTime, now, lastScreenOffWallMs, alreadyShown);
+    }
+
     static void install(ClassLoader classLoader) {
         try {
             Class<?> peekClass = ModernHookBridge.findClass(OPLUS_PEEK_VIEW, classLoader);
+            ModernHookBridge.hookBefore(peekClass, "updateReceiveNotification", param -> {
+                if (!(param.thisObject instanceof View)) {
+                    return;
+                }
+                View nativeView = (View) param.thisObject;
+                if (isSettingPreview(nativeView)) {
+                    return;
+                }
+                StatusBarNotification sbn = param.args != null && param.args.length > 0
+                        && param.args[0] instanceof StatusBarNotification
+                        ? (StatusBarNotification) param.args[0] : null;
+                if (sbn == null) {
+                    return;
+                }
+                State state = STATES.get(nativeView);
+                String rejectReason = checkFreshnessRejection(sbn, state);
+                if (rejectReason != null) {
+                    PixelAodLog.i("blocked stale OPlus Peek notification"
+                            + " stage=updateReceiveNotification"
+                            + " reason=" + rejectReason
+                            + " pkg=" + sbn.getPackageName()
+                            + " key=" + sbn.getKey()
+                            + " postTime=" + sbn.getPostTime()
+                            + " screenOffWallMs=" + lastScreenOffWallMs);
+                    param.setResult(null);
+                }
+            }, StatusBarNotification.class);
+
             ModernHookBridge.hookAfter(peekClass, "updateReceiveNotification", param -> {
                 if (!(param.thisObject instanceof View)) {
                     return;
@@ -85,10 +176,20 @@ final class PixelPeekNotificationController {
                         && param.args[0] instanceof StatusBarNotification
                         ? (StatusBarNotification) param.args[0] : null;
                 if (sbn == null) {
+                    State existing = STATES.get(nativeView);
+                    if (existing != null) {
+                        existing.activePostingSignature = null;
+                    }
                     clear(nativeView, "native-update-null");
                     return;
                 }
                 State state = state(nativeView);
+                if (checkFreshnessRejection(sbn, state) != null) {
+                    return;
+                }
+                state.activePostingSignature = PixelPeekFreshnessPolicy.postingSignature(
+                        sbn.getKey(), sbn.getPostTime());
+                rememberShownPosting(sbn);
                 state.nativeAttached = nativeView.isAttachedToWindow();
                 PixelPeekNotificationContent content = contentFromVendorPaint(nativeView, sbn);
                 if (content == null || !content.hasRenderableText()) {
@@ -146,7 +247,12 @@ final class PixelPeekNotificationController {
 
             ModernHookBridge.hookAfter(peekClass, "onDetachedFromWindow", param -> {
                 if (param.thisObject instanceof View) {
-                    clear((View) param.thisObject, "native-detach");
+                    View nativeView = (View) param.thisObject;
+                    State detachedState = STATES.get(nativeView);
+                    if (detachedState != null) {
+                        detachedState.activePostingSignature = null;
+                    }
+                    clear(nativeView, "native-detach");
                 }
             });
 
@@ -1170,6 +1276,28 @@ final class PixelPeekNotificationController {
     private static void installConsecutiveNotificationHooks(ClassLoader classLoader) {
         try {
             Class<?> managerClass = ModernHookBridge.findClass(CURVED_DISPLAY_MANAGER, classLoader);
+            ModernHookBridge.hookBefore(managerClass, "onReceiveNotification", param -> {
+                if (param.args == null || param.args.length < 3) {
+                    return;
+                }
+                StatusBarNotification sbn = param.args[1] instanceof StatusBarNotification
+                        ? (StatusBarNotification) param.args[1] : null;
+                boolean isNew = param.args[2] instanceof Boolean && (Boolean) param.args[2];
+                if (sbn == null || !isNew) {
+                    return;
+                }
+                String rejectReason = checkFreshnessRejection(sbn, null);
+                if (rejectReason != null) {
+                    PixelAodLog.i("blocked stale OPlus Peek notification"
+                            + " stage=CurvedDisplayManager#onReceiveNotification"
+                            + " reason=" + rejectReason
+                            + " pkg=" + sbn.getPackageName()
+                            + " key=" + sbn.getKey()
+                            + " postTime=" + sbn.getPostTime()
+                            + " screenOffWallMs=" + lastScreenOffWallMs);
+                    param.setResult(null);
+                }
+            }, StatusBarNotification[].class, StatusBarNotification.class, boolean.class);
             ModernHookBridge.hookAfter(managerClass, "onReceiveNotification", param -> {
                 Object manager = param.thisObject;
                 if (manager == null || param.args == null || param.args.length < 3) {
@@ -1190,6 +1318,28 @@ final class PixelPeekNotificationController {
 
         try {
             Class<?> runnableClass = ModernHookBridge.findClass(SHOW_CURVED_NOTIFICATION, classLoader);
+            ModernHookBridge.hookBefore(runnableClass, "run", param -> {
+                Object runnable = param.thisObject;
+                if (runnable == null) {
+                    return;
+                }
+                Object notifObj = readFieldOrNull(runnable, "mNotification");
+                if (!(notifObj instanceof StatusBarNotification)) {
+                    return;
+                }
+                StatusBarNotification sbn = (StatusBarNotification) notifObj;
+                String rejectReason = checkFreshnessRejection(sbn, null);
+                if (rejectReason != null) {
+                    PixelAodLog.i("blocked stale OPlus Peek notification"
+                            + " stage=ShowCurvedNotification#run"
+                            + " reason=" + rejectReason
+                            + " pkg=" + sbn.getPackageName()
+                            + " key=" + sbn.getKey()
+                            + " postTime=" + sbn.getPostTime()
+                            + " screenOffWallMs=" + lastScreenOffWallMs);
+                    param.setResult(null);
+                }
+            });
             ModernHookBridge.hookAfter(runnableClass, "run", param -> {
                 Object runnable = param.thisObject;
                 if (runnable == null) {
@@ -1246,6 +1396,9 @@ final class PixelPeekNotificationController {
         if (PixelPeekConsecutivePolicy.isDuplicateNotification(
                 state.lastNotificationKey, state.lastNotificationPostTime,
                 sbn.getKey(), sbn.getPostTime())) {
+            return;
+        }
+        if (checkFreshnessRejection(sbn, state) != null) {
             return;
         }
         if (!passesVendorAdmissionChecks(manager, context, sbn)) {
@@ -1398,6 +1551,7 @@ final class PixelPeekNotificationController {
         int vendorDisplayTimeMs = -1;
         String lastNotificationKey;
         long lastNotificationPostTime;
+        String activePostingSignature;
         int replacementCount;
         int deferToken;
         boolean bypassDefer;

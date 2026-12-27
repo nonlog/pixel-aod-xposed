@@ -173,6 +173,8 @@ final class PixelAodHook {
             "com.oplus.systemui.biometrics.finger.BaseFpControl";
     private static final String OPLUS_ON_SCREEN_FP_CONTROL =
             "com.oplus.systemui.biometrics.finger.udfps.OnScreenFpControl";
+    private static final String OPLUS_ON_SCREEN_FP_ICON =
+            "com.oplus.systemui.biometrics.finger.udfps.OnScreenFingerprintIcon";
     private static final String KEYGUARD_SERVICE =
             "com.android.systemui.keyguard.KeyguardService";
     private static final String[] KEYGUARD_SERVICE_BINDER_CLASSES = {
@@ -308,6 +310,16 @@ final class PixelAodHook {
     private static volatile WeakReference<Object> lastOnScreenFpControl =
             new WeakReference<>(null);
     private static volatile int workshopFpSensorTriggeredSessionGen;
+    private static final Set<Class<?>> HOOKED_AOD_MASK_LISTENER_CLASSES =
+            Collections.synchronizedSet(new HashSet<>());
+    private static volatile int workshopDozeBrightnessPreAppliedSessionGen;
+    private static volatile int lastOplusDeviceDisplayState = Display.STATE_ON;
+    private static volatile float lastInteractiveFpBrightnessAlpha = Float.NaN;
+    private static volatile float pendingWorkshopFpDozeAlpha = Float.NaN;
+    private static volatile WeakReference<Object> lastOnScreenFpIcon =
+            new WeakReference<>(null);
+    private static volatile boolean workshopFpTouchDown;
+    private static volatile boolean reapplyingWorkshopFpAlpha;
 
     private PixelAodHook() {
     }
@@ -3322,7 +3334,111 @@ final class PixelAodHook {
         workshopLastVendorLowPowerState = Display.STATE_UNKNOWN;
         workshopContinuousHidePulseAtUptimeMs = 0L;
         replayingWorkshopHoldRelease = false;
+        workshopDozeBrightnessPreAppliedSessionGen = 0;
+        workshopFpTouchDown = false;
+        pendingWorkshopFpDozeAlpha = Float.NaN;
         PanoramicAodHardwareBridge.onExitAodSession(systemUiContext, "reset-workshop-session");
+    }
+
+    static void onWorkshopFpTouchChanged(boolean fingerDown, String reason) {
+        workshopFpTouchDown = fingerDown;
+        if (fingerDown) {
+            releaseWorkshopPreDozeFpAlphaClamp(reason);
+        }
+    }
+
+    static void releaseWorkshopPreDozeFpAlphaClamp(String reason) {
+        final float pending = pendingWorkshopFpDozeAlpha;
+        pendingWorkshopFpDozeAlpha = Float.NaN;
+        if (Float.isNaN(pending)) {
+            return;
+        }
+        final Object icon = lastOnScreenFpIcon.get();
+        if (icon == null) {
+            return;
+        }
+        Runnable apply = () -> {
+            reapplyingWorkshopFpAlpha = true;
+            try {
+                ModernHookBridge.callMethod(icon, "setBrightnessAlpha", pending);
+                PixelAodLog.i("released pre-DOZE FP brightnessAlpha clamp"
+                        + " applied=" + pending
+                        + " reason=" + reason);
+            } catch (Throwable t) {
+                PixelAodLog.log("failed to release pre-DOZE FP brightnessAlpha clamp", t);
+            } finally {
+                reapplyingWorkshopFpAlpha = false;
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            apply.run();
+        } else {
+            MAIN.post(apply);
+        }
+    }
+
+    private static void ensureAodMaskDimmingInListenerHooked(Class<?> listenerClass,
+            Class<?> resolvedDisplayUtilClass) {
+        if (listenerClass == null || !HOOKED_AOD_MASK_LISTENER_CLASSES.add(listenerClass)) {
+            return;
+        }
+        try {
+            ModernHookBridge.hookBefore(listenerClass, "onMaskDimmingInAnimationEnd", param -> {
+                Context context = systemUiContext;
+                if (context == null || !isWorkshopMaskSuppressedInSession()
+                        || !PanoramicAodHardwareBridge.isHardwareChannelArmed()) {
+                    return;
+                }
+                int sessionGen = workshopSessionGeneration;
+                if (workshopDozeBrightnessPreAppliedSessionGen == sessionGen) {
+                    return;
+                }
+                boolean moduleEnabled = PixelAodSettings.getBoolean(
+                        context, PixelAodSettings.KEY_MODULE_ENABLED, true);
+                boolean customAodEnabled = PixelAodSettings.getBoolean(
+                        context, PixelAodSettings.KEY_CUSTOM_AOD, true);
+                int processType = readOplusAodProcessType(resolvedDisplayUtilClass, context);
+                boolean interactive = PixelAodClockView.isDeviceInteractive(context);
+                boolean proximityBlocked = PixelAodClockView.isPocketGuardActive();
+                NativeAodAvailabilityAdapter.Decision nativeAod =
+                        NativeAodAvailabilityAdapter.read(context, true);
+                boolean nativeAodEligible =
+                        nativeAod.configuredEligible && nativeAod.scheduleWindowEligible;
+                boolean ambientDenied =
+                        PixelAodRuntimeState.vendorAmbientSuppressionSnapshot().baseAodDenied();
+                if (!WorkshopDirectDozePolicy.shouldHoldCurrentBrightnessDuringDesktopDimming(
+                        moduleEnabled, customAodEnabled, true, processType,
+                        interactive, proximityBlocked, nativeAodEligible, ambientDenied)) {
+                    return;
+                }
+                if (PanoramicAodHardwareBridge.preApplyInitialDozeBrightnessFromContext(
+                        context, "mask-dimming-in-end")) {
+                    workshopDozeBrightnessPreAppliedSessionGen = sessionGen;
+                }
+            });
+            PixelAodLog.i("hooked OPlus AOD mask dimming-in end listener="
+                    + listenerClass.getName());
+        } catch (Throwable t) {
+            PixelAodLog.log("failed to hook OPlus AOD mask dimming-in end listener="
+                    + listenerClass.getName(), t);
+        }
+    }
+
+    private static int readOplusDeviceDisplayState(Class<?> displayUtilClass, Context context,
+            int fallback) {
+        if (displayUtilClass == null || context == null) {
+            return fallback;
+        }
+        try {
+            Method getInstance = ModernHookBridge.findMethod(
+                    displayUtilClass, "getInstance", Context.class);
+            Object util = getInstance.invoke(null, context);
+            if (util != null) {
+                return readOplusIntMethod(util, "getDeviceDisplayState", fallback);
+            }
+        } catch (Throwable ignored) {
+        }
+        return fallback;
     }
 
     private static boolean maybeMarkWorkshopContinuousNotifyHidePulse(
@@ -3733,6 +3849,7 @@ final class PixelAodHook {
         PanoramicAodHardwareBridge.installHooks(classLoader);
         boolean maskHooked = false;
         boolean forceOffHooked = false;
+        boolean screenStateHooked = false;
         Class<?> aodDisplayUtilClass = null;
         try {
             aodDisplayUtilClass = ModernHookBridge.findClass(OPLUS_AOD_DISPLAY_UTIL, classLoader);
@@ -3776,12 +3893,34 @@ final class PixelAodHook {
                 clearWorkshopTerminalOffGuard();
                 resetWorkshopDirectDozeSession();
                 workshopMaskSuppressedSessionGen = workshopSessionGeneration;
+                lastOplusDeviceDisplayState = readOplusDeviceDisplayState(
+                        resolvedDisplayUtilClass, context, Display.STATE_ON);
                 PanoramicAodHardwareBridge.ensureArmedIfEligible(
                         context, null, "mask-off-suppressed");
+                if (WorkshopDirectDozePolicy.shouldHoldCurrentBrightnessDuringDesktopDimming(
+                        moduleEnabled, customAodEnabled,
+                        PanoramicAodHardwareBridge.isHardwareChannelArmed(), processType,
+                        PixelAodClockView.isDeviceInteractive(context), proximityBlocked,
+                        nativeAodEligible, ambientDenied)) {
+                    PanoramicAodHardwareBridge.preApplyCurrentScreenBrightnessForDesktopDimming(
+                            context, null, lastDreamService.get(), "prepare-2001-mask");
+                }
                 param.args[1] = new View(maskView.getContext());
                 PixelAodLog.i("redirected OPlus Workshop mask-off-for-real-AOD animation"
                         + " to dummy view processType=" + processType);
             }, long.class, View.class);
+            for (Method method : maskAnimClass.getDeclaredMethods()) {
+                if (!"prepareAodMaskAnim".equals(method.getName())
+                        || method.getParameterTypes().length != 3) {
+                    continue;
+                }
+                ModernHookBridge.hookBefore(method, param -> {
+                    if (param.args != null && param.args.length >= 2 && param.args[1] != null) {
+                        ensureAodMaskDimmingInListenerHooked(
+                                param.args[1].getClass(), resolvedDisplayUtilClass);
+                    }
+                });
+            }
             maskHooked = true;
         } catch (Throwable t) {
             PixelAodLog.log("failed to hook OplusAODMaskAnimController#addMaskOffForRealAodAnimation",
@@ -3850,6 +3989,13 @@ final class PixelAodHook {
                     workshopForceOffPending = true;
                     PanoramicAodHardwareBridge.onEnterAodSession(
                             context, param.thisObject, "skip-force-off-direct-doze");
+                    if (PanoramicAodHardwareBridge.isHardwareChannelArmed()
+                            && workshopDozeBrightnessPreAppliedSessionGen != sessionGen) {
+                        if (PanoramicAodHardwareBridge.preApplyInitialDozeBrightness(
+                                context, param.thisObject, "skip-force-off-fallback")) {
+                            workshopDozeBrightnessPreAppliedSessionGen = sessionGen;
+                        }
+                    }
                     final Object displayUtil = param.thisObject;
                     MAIN.postDelayed(() -> {
                         if (sessionGen != workshopSessionGeneration) {
@@ -3971,10 +4117,27 @@ final class PixelAodHook {
                                     requestedDuration, reshow, moduleEnabled, customAodEnabled,
                                     panoramicArmed, processType, proximityBlocked,
                                     nativeAodEligible, ambientDenied);
+                    boolean interactive = PixelAodClockView.isDeviceInteractive(context);
                     if (adjustedDuration != requestedDuration) {
                         param.args[0] = adjustedDuration;
-                        PanoramicAodHardwareBridge.preApplyInitialDozeBrightness(
-                                context, param.thisObject, reason);
+                        if (WorkshopDirectDozePolicy.shouldHoldCurrentBrightnessDuringDesktopDimming(
+                                moduleEnabled, customAodEnabled, panoramicArmed, processType,
+                                interactive, proximityBlocked, nativeAodEligible, ambientDenied)) {
+                            PanoramicAodHardwareBridge
+                                    .preApplyCurrentScreenBrightnessForDesktopDimming(
+                                            context, param.thisObject, lastDreamService.get(),
+                                            reason);
+                        } else if (WorkshopDirectDozePolicy
+                                .shouldPreApplyDozeBrightnessAtDreamingStart(
+                                        moduleEnabled, customAodEnabled, panoramicArmed,
+                                        processType, interactive, proximityBlocked,
+                                        nativeAodEligible, ambientDenied)) {
+                            if (PanoramicAodHardwareBridge.preApplyInitialDozeBrightness(
+                                    context, param.thisObject, reason)) {
+                                workshopDozeBrightnessPreAppliedSessionGen =
+                                        workshopSessionGeneration;
+                            }
+                        }
                         PixelAodLog.i("shortened OPlus Workshop SMT hold for Panoramic DOZE"
                                 + " reason=" + reason
                                 + " processType=" + processType
@@ -4057,6 +4220,24 @@ final class PixelAodHook {
                 PixelAodLog.log(
                         "failed to hook AODDisplayUtil#isFpDelayUntilDozeAodProcessType", t);
             }
+            try {
+                ModernHookBridge.hookAfter(resolvedDisplayUtilClass, "onScreenStateChanged",
+                        param -> {
+                    if (param.args == null || param.args.length == 0
+                            || !(param.args[0] instanceof Integer)) {
+                        return;
+                    }
+                    int state = (Integer) param.args[0];
+                    lastOplusDeviceDisplayState = state;
+                    if (WorkshopDirectDozePolicy.isLowPowerDozeState(state)) {
+                        releaseWorkshopPreDozeFpAlphaClamp(
+                                "AODDisplayUtil#onScreenStateChanged(" + state + ")");
+                    }
+                }, int.class);
+                screenStateHooked = true;
+            } catch (Throwable t) {
+                PixelAodLog.log("failed to hook AODDisplayUtil#onScreenStateChanged", t);
+            }
         }
         boolean fpVisHooked = false;
         try {
@@ -4122,6 +4303,60 @@ final class PixelAodHook {
             PixelAodLog.log(
                     "failed to hook OPlus OnScreenFpControl AOD sensor registration", t);
         }
+        boolean fpAlphaHooked = false;
+        try {
+            Class<?> fpIconClass = ModernHookBridge.findClass(OPLUS_ON_SCREEN_FP_ICON, classLoader);
+            ModernHookBridge.hookBefore(fpIconClass, "setBrightnessAlpha", param -> {
+                if (reapplyingWorkshopFpAlpha || param.thisObject == null
+                        || param.args == null || param.args.length == 0
+                        || !(param.args[0] instanceof Float)) {
+                    return;
+                }
+                lastOnScreenFpIcon = new WeakReference<>(param.thisObject);
+                float requestedAlpha = (Float) param.args[0];
+                View iconView = param.thisObject instanceof View ? (View) param.thisObject : null;
+                Context context = resolveOplusHookContext(param.thisObject, iconView);
+                if (context == null) {
+                    return;
+                }
+                boolean interactive = PixelAodClockView.isDeviceInteractive(context);
+                if (interactive) {
+                    if (!Float.isNaN(requestedAlpha) && !Float.isInfinite(requestedAlpha)
+                            && requestedAlpha > 0.0f) {
+                        lastInteractiveFpBrightnessAlpha = requestedAlpha;
+                    }
+                    pendingWorkshopFpDozeAlpha = Float.NaN;
+                    return;
+                }
+                boolean moduleEnabled = PixelAodSettings.getBoolean(
+                        context, PixelAodSettings.KEY_MODULE_ENABLED, true);
+                boolean customAodEnabled = PixelAodSettings.getBoolean(
+                        context, PixelAodSettings.KEY_CUSTOM_AOD, true);
+                int deviceDisplayState = readOplusDeviceDisplayState(
+                        resolvedDisplayUtilClass, context, lastOplusDeviceDisplayState);
+                if (!WorkshopDirectDozePolicy.shouldClampFpAlphaDuringPanoramicTransition(
+                        moduleEnabled, customAodEnabled,
+                        PanoramicAodHardwareBridge.isHardwareChannelArmed(),
+                        isWorkshopMaskSuppressedInSession(),
+                        deviceDisplayState, false, workshopFpTouchDown)) {
+                    return;
+                }
+                float clamped = WorkshopDirectDozePolicy.clampPreDozeFpBrightnessAlpha(
+                        requestedAlpha, lastInteractiveFpBrightnessAlpha);
+                if (clamped < requestedAlpha) {
+                    pendingWorkshopFpDozeAlpha = requestedAlpha;
+                    param.args[0] = clamped;
+                    PixelAodLog.i("clamped pre-DOZE FP brightnessAlpha"
+                            + " requested=" + requestedAlpha
+                            + " clamped=" + clamped
+                            + " lastInteractive=" + lastInteractiveFpBrightnessAlpha
+                            + " displayState=" + deviceDisplayState);
+                }
+            }, float.class);
+            fpAlphaHooked = true;
+        } catch (Throwable t) {
+            PixelAodLog.log("failed to hook OnScreenFingerprintIcon#setBrightnessAlpha", t);
+        }
         workshopMaskHookInstalled = maskHooked;
         workshopForceOffHookInstalled = forceOffHooked;
         PixelAodLog.i("installed OPlus Workshop direct DOZE hooks maskHooked=" + maskHooked
@@ -4130,8 +4365,10 @@ final class PixelAodHook {
                 + " smtHoldHooked=" + smtHoldHooked
                 + " forceOffDelayHooked=" + forceOffDelayHooked
                 + " fpDelayHooked=" + fpDelayHooked
+                + " screenStateHooked=" + screenStateHooked
                 + " fpVisHooked=" + fpVisHooked
-                + " fpSensorHooked=" + fpSensorHooked);
+                + " fpSensorHooked=" + fpSensorHooked
+                + " fpAlphaHooked=" + fpAlphaHooked);
     }
 
     private static boolean skipEntryPanelOff(DreamService dream) {
@@ -4757,6 +4994,8 @@ final class PixelAodHook {
                         // in SystemUI. The active controller's main-thread path therefore arms
                         // the existing Pixel host synchronously before observer/plugin work.
                         ActiveClockRendererController.prepareAodToLockscreenTransition(source);
+                        lastOplusDeviceDisplayState = Display.STATE_ON;
+                        PixelPeekNotificationController.noteScreenOn(source);
                         clearWorkshopTerminalOffGuard();
                         resetWorkshopDirectDozeSession();
                         clearPendingSleepOrigin(source + "#wake");
@@ -4808,6 +5047,7 @@ final class PixelAodHook {
                             + " lockscreenSurfaceVisible=" + lockscreenSurfaceVisible
                             + " interactiveAtCallback=" + interactiveAtCallback
                             + " fromLockscreen=" + fromLockscreen);
+                    PixelPeekNotificationController.noteScreenOff(source);
                     PixelAodClockView.noteScreenOff(source, fromLockscreen);
                     if (!fromLockscreen) {
                         suppressKnownStockAodBeforeDream(source);

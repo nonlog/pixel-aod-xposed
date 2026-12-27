@@ -331,13 +331,13 @@ public class WorkshopDirectDozePolicyTest {
     }
 
     @Test
-    public void skipsSmtFpHideOnlyForNonPanoramicMaskSuppressedNonInteractiveAndNotBlocked() {
+    public void skipsSmtFpHideWhenMaskSuppressedNonInteractiveAndNotBlocked() {
         assertTrue(WorkshopDirectDozePolicy.shouldSkipSmtFpHide(true, true, false, false, false));
-        assertFalse(WorkshopDirectDozePolicy.shouldSkipSmtFpHide(true, true, true, false, false));
-        assertFalse(WorkshopDirectDozePolicy.shouldSkipSmtFpHide(false, true, false, false, false));
-        assertFalse(WorkshopDirectDozePolicy.shouldSkipSmtFpHide(true, false, false, false, false));
-        assertFalse(WorkshopDirectDozePolicy.shouldSkipSmtFpHide(true, true, false, true, false));
-        assertFalse(WorkshopDirectDozePolicy.shouldSkipSmtFpHide(true, true, false, false, true));
+        assertTrue(WorkshopDirectDozePolicy.shouldSkipSmtFpHide(true, true, true, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldSkipSmtFpHide(false, true, true, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldSkipSmtFpHide(true, false, true, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldSkipSmtFpHide(true, true, true, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldSkipSmtFpHide(true, true, true, false, true));
     }
 
     @Test
@@ -373,23 +373,70 @@ public class WorkshopDirectDozePolicyTest {
     }
 
     @Test
-    public void delaysFpUntilDozeForPanoramicOnlyWhenArmedEligibleAndWorkshop() {
-        assertTrue(WorkshopDirectDozePolicy.shouldDelayFpUntilDozeForPanoramic(
+    public void neverDelaysFpUntilDozeForPanoramicToPreserveDirectDisplay() {
+        assertFalse(WorkshopDirectDozePolicy.shouldDelayFpUntilDozeForPanoramic(
                 true, true, true, 2002, false, false, true, false));
-        assertTrue(WorkshopDirectDozePolicy.shouldDelayFpUntilDozeForPanoramic(
+        assertFalse(WorkshopDirectDozePolicy.shouldDelayFpUntilDozeForPanoramic(
                 true, true, true, 2001, false, false, true, false));
         assertFalse(WorkshopDirectDozePolicy.shouldDelayFpUntilDozeForPanoramic(
                 true, true, false, 2002, false, false, true, false));
-        assertFalse(WorkshopDirectDozePolicy.shouldDelayFpUntilDozeForPanoramic(
-                true, true, true, 1001, false, false, true, false));
-        assertFalse(WorkshopDirectDozePolicy.shouldDelayFpUntilDozeForPanoramic(
-                true, true, true, 2002, true, false, true, false));
-        assertFalse(WorkshopDirectDozePolicy.shouldDelayFpUntilDozeForPanoramic(
-                true, true, true, 2002, false, true, true, false));
-        assertFalse(WorkshopDirectDozePolicy.shouldDelayFpUntilDozeForPanoramic(
-                true, true, true, 2002, false, false, false, false));
-        assertFalse(WorkshopDirectDozePolicy.shouldDelayFpUntilDozeForPanoramic(
-                true, true, true, 2002, false, false, true, true));
+    }
+
+    @Test
+    public void splitsDesktopDimmingBrightnessHoldFromLockscreenDozePreApply() {
+        assertTrue(WorkshopDirectDozePolicy.shouldHoldCurrentBrightnessDuringDesktopDimming(
+                true, true, true, 2001, false, false, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldHoldCurrentBrightnessDuringDesktopDimming(
+                true, true, true, 2002, false, false, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldHoldCurrentBrightnessDuringDesktopDimming(
+                true, true, false, 2001, false, false, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldHoldCurrentBrightnessDuringDesktopDimming(
+                true, true, true, 2001, true, false, true, false));
+
+        assertTrue(WorkshopDirectDozePolicy.shouldPreApplyDozeBrightnessAtDreamingStart(
+                true, true, true, 2002, false, false, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldPreApplyDozeBrightnessAtDreamingStart(
+                true, true, true, 2001, false, false, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldPreApplyDozeBrightnessAtDreamingStart(
+                true, true, false, 2002, false, false, true, false));
+
+        assertEquals(92.0f / 255.0f,
+                WorkshopDirectDozePolicy.resolveDesktopDimmingHoldBrightnessFloat(92, 8191.0f),
+                1e-5f);
+        assertEquals(2048.0f / 8191.0f,
+                WorkshopDirectDozePolicy.resolveDesktopDimmingHoldBrightnessFloat(2048, 8191.0f),
+                1e-5f);
+        assertTrue(Float.isNaN(
+                WorkshopDirectDozePolicy.resolveDesktopDimmingHoldBrightnessFloat(-1, 8191.0f)));
+    }
+
+    @Test
+    public void clampsPreDozeFpBrightnessAlphaOnlyWhileStateOnNonInteractiveAndUntouched() {
+        assertTrue(WorkshopDirectDozePolicy.shouldClampFpAlphaDuringPanoramicTransition(
+                true, true, true, true, Display.STATE_ON, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldClampFpAlphaDuringPanoramicTransition(
+                true, true, true, true, Display.STATE_DOZE, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldClampFpAlphaDuringPanoramicTransition(
+                true, true, true, true, Display.STATE_DOZE_SUSPEND, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldClampFpAlphaDuringPanoramicTransition(
+                true, true, true, true, Display.STATE_ON, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldClampFpAlphaDuringPanoramicTransition(
+                true, true, true, true, Display.STATE_ON, false, true));
+        assertFalse(WorkshopDirectDozePolicy.shouldClampFpAlphaDuringPanoramicTransition(
+                true, true, false, true, Display.STATE_ON, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldClampFpAlphaDuringPanoramicTransition(
+                true, true, true, false, Display.STATE_ON, false, false));
+
+        assertEquals(0.20f,
+                WorkshopDirectDozePolicy.clampPreDozeFpBrightnessAlpha(0.80f, 0.20f), 1e-5f);
+        assertEquals(0.15f,
+                WorkshopDirectDozePolicy.clampPreDozeFpBrightnessAlpha(0.15f, 0.20f), 1e-5f);
+        assertEquals(WorkshopDirectDozePolicy.DEFAULT_PRE_DOZE_FP_ALPHA_CAP,
+                WorkshopDirectDozePolicy.clampPreDozeFpBrightnessAlpha(0.80f, Float.NaN), 1e-5f);
+        assertEquals(WorkshopDirectDozePolicy.MAX_PRE_DOZE_FP_ALPHA_CAP,
+                WorkshopDirectDozePolicy.clampPreDozeFpBrightnessAlpha(0.90f, 0.70f), 1e-5f);
+        assertEquals(WorkshopDirectDozePolicy.MIN_PRE_DOZE_FP_ALPHA_CAP,
+                WorkshopDirectDozePolicy.clampPreDozeFpBrightnessAlpha(0.80f, 0.02f), 1e-5f);
     }
 
     @Test
