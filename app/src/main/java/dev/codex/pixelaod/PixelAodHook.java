@@ -3374,6 +3374,20 @@ final class PixelAodHook {
                 reapplyingWorkshopFpAlpha = false;
             }
         };
+        if (icon instanceof View) {
+            View iconView = (View) icon;
+            Handler iconHandler = iconView.getHandler();
+            if (iconHandler != null) {
+                if (Looper.myLooper() == iconHandler.getLooper()) {
+                    apply.run();
+                } else {
+                    iconHandler.post(apply);
+                }
+                return;
+            }
+            iconView.post(apply);
+            return;
+        }
         if (Looper.myLooper() == Looper.getMainLooper()) {
             apply.run();
         } else {

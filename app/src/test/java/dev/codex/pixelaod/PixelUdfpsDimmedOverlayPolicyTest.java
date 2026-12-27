@@ -10,41 +10,37 @@ public final class PixelUdfpsDimmedOverlayPolicyTest {
     @Test
     public void lockscreenWithDimLayerAlwaysUsesOverlayWhenVisibleAndIdle() {
         assertTrue(PixelUdfpsDimmedOverlayPolicy.shouldUseDimmedOverlay(
-                true, true, false, false, false, true, 0.38f));
+                true, false, false, false, true, 0.38f));
         assertTrue(PixelUdfpsDimmedOverlayPolicy.shouldUseDimmedOverlay(
-                true, false, false, false, false, true, 0.38f));
+                true, true, false, false, true, 0.38f));
     }
 
     @Test
-    public void preDozeAodTransitionHoldsOverlayWhileDimLayerVisible() {
+    public void preDozeAodTransitionHoldsOverlayWhileDisplayStillOn() {
         assertTrue(PixelUdfpsDimmedOverlayPolicy.shouldUseDimmedOverlay(
-                true, true, true, false, false, true, 0.2f));
+                true, false, true, false, true, 0.177f));
         assertTrue(PixelUdfpsDimmedOverlayPolicy.shouldUseDimmedOverlay(
-                true, true, true, true, false, true, 0.2f));
+                true, false, true, false, true, 0.8f));
     }
 
     @Test
-    public void postDimLayerGapHoldsOverlayUntilPrimaryAlphaLeavesPreDozeFloor() {
+    public void inDozeHoldsOverlayOnlyUntilPrimaryAlphaLeavesPreDozeFloor() {
         assertTrue(PixelUdfpsDimmedOverlayPolicy.shouldUseDimmedOverlay(
-                true, false, true, false, false, true, 0.2f));
+                true, true, true, false, true, 0.2f));
         assertFalse(PixelUdfpsDimmedOverlayPolicy.shouldUseDimmedOverlay(
-                true, false, true, false, false, true, 0.8f));
-        assertFalse(PixelUdfpsDimmedOverlayPolicy.shouldUseDimmedOverlay(
-                true, false, true, true, false, true, 0.2f));
-        assertFalse(PixelUdfpsDimmedOverlayPolicy.shouldUseDimmedOverlay(
-                true, false, true, true, false, true, 0.8f));
+                true, true, true, false, true, 0.8f));
     }
 
     @Test
     public void touchDownHiddenIconOrNoDimLayerImmediatelyDisablesOverlay() {
         assertFalse(PixelUdfpsDimmedOverlayPolicy.shouldUseDimmedOverlay(
-                true, true, false, false, true, true, 0.38f));
+                true, false, false, true, true, 0.38f));
         assertFalse(PixelUdfpsDimmedOverlayPolicy.shouldUseDimmedOverlay(
-                true, true, true, false, true, true, 0.2f));
+                true, false, true, true, true, 0.2f));
         assertFalse(PixelUdfpsDimmedOverlayPolicy.shouldUseDimmedOverlay(
-                true, true, true, false, false, false, 0.2f));
+                true, false, true, false, false, 0.2f));
         assertFalse(PixelUdfpsDimmedOverlayPolicy.shouldUseDimmedOverlay(
-                false, false, false, false, false, true, 0.38f));
+                false, false, false, false, true, 0.38f));
     }
 
     @Test

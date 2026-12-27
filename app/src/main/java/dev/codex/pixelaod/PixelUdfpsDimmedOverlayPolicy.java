@@ -14,19 +14,19 @@ final class PixelUdfpsDimmedOverlayPolicy {
 
     /**
      * Keeps the below-DimLayer overlay active on lockscreen AND during the pre-DOZE AOD
-     * transition while OnScreenFingerprintDimLayer is still visible or while the primary
-     * OnScreenFingerprintIcon is still held at ColorOS's 0.2 pre-DOZE transition alpha.
+     * transition while the display is still in STATE_ON (not yet STATE_DOZE/DOZE_SUSPEND) or
+     * while the primary OnScreenFingerprintIcon is still held at ColorOS's 0.2 pre-DOZE floor.
      *
-     * <p>Holding the overlay through the STATE_ON -> DOZE transition lets the lockscreen filled
-     * circle morph smoothly in-place into the white dashed AOD outline below DimLayer and hands
-     * off to the primary carrier only after DimLayer is gone and steady DOZE alpha (0.8) has
-     * landed, eliminating the cross-window hard-cut race and 0.2 -> 0.8 brightness jump.</p>
+     * <p>Note: On OnePlus 12, OnScreenFingerprintDimLayer keeps View.VISIBLE (0x0) even in
+     * DOZE_SUSPEND while SurfaceFlinger destroys its output layer on ON->DOZE, and
+     * OnScreenFingerprintUiMech.onDozeState flips early at onDreamingStart before Display enters
+     * STATE_DOZE. Using the real Display DOZE state plus primary steady alpha (> 0.25) ensures
+     * the overlay stays alive across ON->DOZE and hands off reliably once steady DOZE lands.</p>
      */
     static boolean shouldUseDimmedOverlay(
             boolean hasDimLayer,
-            boolean dimLayerVisible,
+            boolean displayInDoze,
             boolean aod,
-            boolean onDozeState,
             boolean liveTouchDown,
             boolean primaryIconVisible,
             float primaryViewAlpha) {
@@ -36,11 +36,10 @@ final class PixelUdfpsDimmedOverlayPolicy {
         if (!aod) {
             return true;
         }
-        if (dimLayerVisible) {
+        if (!displayInDoze) {
             return true;
         }
-        return !onDozeState
-                && Float.isFinite(primaryViewAlpha)
+        return Float.isFinite(primaryViewAlpha)
                 && primaryViewAlpha <= PRE_DOZE_PRIMARY_ALPHA_CEILING;
     }
 

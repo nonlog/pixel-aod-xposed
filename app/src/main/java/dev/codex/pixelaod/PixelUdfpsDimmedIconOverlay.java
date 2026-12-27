@@ -8,6 +8,7 @@ import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.animation.PathInterpolator;
 import android.widget.ImageView;
 
 import java.util.concurrent.atomic.AtomicInteger;
@@ -32,7 +33,8 @@ final class PixelUdfpsDimmedIconOverlay {
                     | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
                     | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED;
     private static final String WINDOW_TITLE = "PixelUdfpsDimmedIcon";
-    private static final long ALPHA_TRANSITION_DURATION_MS = 420L;
+    private static final long ALPHA_TRANSITION_DURATION_MS = 240L;
+    private static final PathInterpolator ALPHA_INTERPOLATOR = new PathInterpolator(0.2f, 0f, 0f, 1f);
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicInteger visibilityGeneration = new AtomicInteger();
@@ -99,7 +101,7 @@ final class PixelUdfpsDimmedIconOverlay {
             view.animate().cancel();
             if (shouldAnimate && SystemAnimationScalePolicy.shouldAnimate(true)
                     && Math.abs(view.getAlpha() - targetAlpha) > 0.005f) {
-                view.animate().alpha(targetAlpha).setDuration(ALPHA_TRANSITION_DURATION_MS).start();
+                view.animate().alpha(targetAlpha).setDuration(ALPHA_TRANSITION_DURATION_MS).setInterpolator(ALPHA_INTERPOLATOR).start();
             } else if (Float.compare(view.getAlpha(), targetAlpha) != 0) {
                 view.setAlpha(targetAlpha);
             }

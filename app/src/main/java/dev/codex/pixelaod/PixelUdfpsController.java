@@ -15,6 +15,8 @@ import android.graphics.drawable.Drawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.hardware.display.DisplayManager;
+import android.view.Display;
 import android.view.SurfaceControl;
 import android.view.View;
 import android.view.WindowManager;
@@ -79,6 +81,7 @@ final class PixelUdfpsController {
             "setOnDozeState",
             "setOnDreamingStart",
             "onDreamingStart",
+            "onScreenTurnedOff",
             "onDreamingStopped",
             "onScreenTurnedOff",
             "onScreenTurnedOn",
@@ -892,18 +895,14 @@ final class PixelUdfpsController {
         // refreshes clobber brightnessAlpha back to full HBM intensity.
         drawable.setExitFadeAlpha(1f);
         boolean dark = isDark(resolved);
-        View dimLayer = findViewField(uiMech, "dimLayer", "mDimLayer");
-        boolean hasDimLayer = dimLayer != null;
-        boolean dimLayerVisible = dimLayer != null
-                && dimLayer.getVisibility() == View.VISIBLE
-                && dimLayer.isAttachedToWindow();
-        boolean onDozeState = readBooleanField(uiMech, "onDozeState");
+        boolean hasDimLayer = findViewField(uiMech, "dimLayer", "mDimLayer") != null;
+        boolean displayInDoze = isDisplayInDoze(icon);
         boolean primaryOutlineOnly = hasDimLayer || aod;
         boolean transitionAnimate = !hasDimLayer && animate && !(force && drawable.isOutlineOnly() == aod);
         drawable.transitionTo(primaryOutlineOnly, dark, transitionAnimate, force);
         boolean hdrEnabled = isHdrPressEffectEnabled(resolved);
         boolean useDimmedOverlay = updateDimmedIconOverlay(
-                uiMech, icon, resolved, hasDimLayer, dimLayerVisible, aod, onDozeState,
+                uiMech, icon, resolved, hasDimLayer, displayInDoze, aod,
                 liveTouchDown, dark, animate, force);
         drawable.setSuppressedByDimmedOverlay(useDimmedOverlay);
         drawable.setPressed(PixelUdfpsPressedVisualPolicy.primaryDrawablePressed(
@@ -922,7 +921,7 @@ final class PixelUdfpsController {
             logPressedCarrierIfChanged(uiMech, pressedIcon, liveTouchDown, hdrEnabled, source);
         });
         updatePressEffect(uiMech, icon, liveTouchDown, hdrEnabled, source);
-        logLiveStateIfChanged(uiMech, aod, liveTouchDown, source, icon);
+        logLiveStateIfChanged(uiMech, aod, liveTouchDown, useDimmedOverlay, displayInDoze, source, icon);
     }
 
     /** Mirrors StockUdfpsIconHook.updatePressGlow: raw vendor touch is the only press source. */
@@ -971,15 +970,15 @@ final class PixelUdfpsController {
     }
 
     private static boolean updateDimmedIconOverlay(Object uiMech, ImageView icon,
-            Context context, boolean hasDimLayer, boolean dimLayerVisible, boolean aod,
-            boolean onDozeState, boolean liveTouchDown, boolean dark,
+            Context context, boolean hasDimLayer, boolean displayInDoze, boolean aod,
+            boolean liveTouchDown, boolean dark,
             boolean animate, boolean refreshColors) {
         if (uiMech == null || icon == null || context == null) {
             return false;
         }
         boolean primaryVisible = icon.getVisibility() == View.VISIBLE;
         if (!PixelUdfpsDimmedOverlayPolicy.shouldUseDimmedOverlay(
-                hasDimLayer, dimLayerVisible, aod, onDozeState,
+                hasDimLayer, displayInDoze, aod,
                 liveTouchDown, primaryVisible, icon.getAlpha())) {
             if (PixelUdfpsDimmedOverlayPolicy.shouldDeferOverlayHideForAodHandoff(
                     aod, liveTouchDown, primaryVisible)) {
@@ -1020,6 +1019,27 @@ final class PixelUdfpsController {
         }
         overlay.show(centerX, centerY, aod, dark, animate, refreshColors);
         return true;
+    }
+
+    private static boolean isDisplayInDoze(View icon) {
+        if (icon == null) {
+            return false;
+        }
+        try {
+            Display display = icon.getDisplay();
+            if (display == null && icon.getContext() != null) {
+                DisplayManager dm = icon.getContext().getSystemService(DisplayManager.class);
+                if (dm != null) {
+                    display = dm.getDisplay(Display.DEFAULT_DISPLAY);
+                }
+            }
+            if (display != null) {
+                int state = display.getState();
+                return state == Display.STATE_DOZE || state == Display.STATE_DOZE_SUSPEND;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     private static boolean isDimmedOverlayActive(ImageView icon) {
@@ -1995,10 +2015,14 @@ final class PixelUdfpsController {
     }
 
     private static void logLiveStateIfChanged(Object uiMech, boolean aod,
-            boolean liveTouchDown, String source, ImageView icon) {
+            boolean liveTouchDown, boolean dimmedOverlay, boolean displayDoze,
+            String source, ImageView icon) {
         Drawable currentDrawable = icon.getDrawable();
         String state = "surface=" + (aod ? "AOD" : "LOCKSCREEN")
-                + ",touchDown=" + liveTouchDown + ",drawable="
+                + ",touchDown=" + liveTouchDown
+                + ",dimmedOverlay=" + dimmedOverlay
+                + ",displayDoze=" + displayDoze
+                + ",drawable="
                 + (currentDrawable != null ? currentDrawable.getClass().getSimpleName() : "null")
                 + ",visibility=" + icon.getVisibility()
                 + ",viewAlpha=" + icon.getAlpha()
