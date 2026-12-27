@@ -251,7 +251,11 @@ final class WorkshopDirectDozePolicy {
                 levelOfDark > 0 ? levelOfDark : DEFAULT_WORKSHOP_DARK_LEVEL);
         int light = clampBrightness255(
                 levelOfLight > 0 ? levelOfLight : DEFAULT_WORKSHOP_LIGHT_LEVEL);
-        int base = isDarkEnv ? dark : light;
+        int low = Math.min(dark, light);
+        int high = Math.max(dark, light);
+        if (isDarkEnv) {
+            return low;
+        }
         if (currentScreenBrightness > 0) {
             int currentAs255;
             if (currentScreenBrightness <= 255) {
@@ -266,9 +270,15 @@ final class WorkshopDirectDozePolicy {
             } else {
                 currentAs255 = 255;
             }
-            return Math.min(base, currentAs255);
+            // ColorOS OLED DOZE panel quantizes DOZE_TO_DOZE brightness to discrete hardware
+            // levels (dark ~10 nit below light, light ~50 nit at/above light). Snapping
+            // intermediate/sub-floor screen brightness directly to the matching DOZE bucket
+            // eliminates the sudden snap when ON_TO_DOZE transitions to DOZE_TO_DOZE.
+            if (currentAs255 < high) {
+                return low;
+            }
         }
-        return base;
+        return high;
     }
 
     private static int clampBrightness255(int level) {
