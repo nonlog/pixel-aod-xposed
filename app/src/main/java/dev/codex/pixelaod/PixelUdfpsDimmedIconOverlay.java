@@ -10,18 +10,17 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.ImageView;
 
+import java.util.concurrent.atomic.AtomicInteger;
+
 /**
- * Lockscreen idle Pixel UDFPS carrier hosted strictly below OPlus's OnScreenFingerprintDimLayer.
+ * Lockscreen and pre-DOZE Pixel UDFPS carrier hosted strictly below OPlus's
+ * OnScreenFingerprintDimLayer.
  *
  * <p>On global-HBM + DimLayer devices (e.g. OnePlus 12), OPlus SurfaceFlinger hardcodes HWC
  * z-order by window title so {@code OnScreenFingerprintIcon} always sits above
- * {@code OnScreenFingerprintDimLayer}. Drawing a filled 64dp circle on that un-dimmed HBM plane
- * causes physical OLED glare that screenshots cannot capture. Hosting the lockscreen idle glyph
- * in a normal SystemUI overlay window ({@code TYPE_NAVIGATION_BAR_PANEL}, type 2024) places it
- * above {@code NotificationShade} and strictly below {@code OnScreenFingerprintDimLayer}, so
- * SurfaceFlinger's hardware-calibrated dim layer dims it identically to the rest of the
- * lockscreen while {@code OnScreenFingerprintPressedIcon} stays above {@code DimLayer} for
- * full-HBM optical authentication.</p>
+ * {@code OnScreenFingerprintDimLayer}. Keeping the overlay alive through the pre-DOZE transition
+ * lets the lockscreen filled circle morph smoothly in-place into the white dashed AOD outline
+ * below DimLayer and hand off cleanly once DimLayer is gone and steady DOZE alpha has landed.</p>
  */
 final class PixelUdfpsDimmedIconOverlay {
     private static final int[] WINDOW_TYPES = { 2024, 2027, 2026, 2017, 2038 };
@@ -33,32 +32,47 @@ final class PixelUdfpsDimmedIconOverlay {
                     | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
                     | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED;
     private static final String WINDOW_TITLE = "PixelUdfpsDimmedIcon";
+    private static final long ALPHA_TRANSITION_DURATION_MS = 420L;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final AtomicInteger visibilityGeneration = new AtomicInteger();
     private final WindowManager windowManager;
     private final ImageView view;
     private final PixelUdfpsDrawable drawable;
     private WindowManager.LayoutParams layoutParams;
     private boolean added;
+    private volatile boolean activeRequested;
     private int lastX = Integer.MIN_VALUE;
     private int lastY = Integer.MIN_VALUE;
     private int lastSize = -1;
 
-    PixelUdfpsDimmedIconOverlay(Context context, boolean dark) {
+    PixelUdfpsDimmedIconOverlay(Context context, boolean outlineOnly, boolean dark) {
         windowManager = context.getSystemService(WindowManager.class);
-        drawable = new PixelUdfpsDrawable(context, false, dark);
+        drawable = new PixelUdfpsDrawable(context, outlineOnly, dark);
         view = new ImageView(context);
         view.setScaleType(ImageView.ScaleType.CENTER);
         view.setImageDrawable(drawable);
+        view.setAlpha(PixelUdfpsDimmedOverlayPolicy.overlayTargetAlpha(outlineOnly));
         view.setVisibility(View.GONE);
     }
 
-    void show(float centerX, float centerY, boolean dark, boolean refreshColors) {
+    boolean isActiveRequested() {
+        return activeRequested;
+    }
+
+    void show(float centerX, float centerY, boolean outlineOnly, boolean dark,
+            boolean animate, boolean refreshColors) {
+        activeRequested = true;
+        final int token = visibilityGeneration.incrementAndGet();
         runOnMain(() -> {
+            if (visibilityGeneration.get() != token) {
+                return;
+            }
             int size = Math.max(1, drawable.getIntrinsicWidth());
             int x = Math.round(centerX - size / 2f);
             int y = Math.round(centerY - size / 2f);
             if (!ensureAdded(x, y, size)) {
+                activeRequested = false;
                 return;
             }
             if (layoutParams != null && (lastX != x || lastY != y || lastSize != size)) {
@@ -75,9 +89,20 @@ final class PixelUdfpsDimmedIconOverlay {
                     PixelAodLog.log("Pixel UDFPS dimmed icon layout update failed", throwable);
                 }
             }
+            boolean wasVisible = view.getVisibility() == View.VISIBLE;
+            boolean morphOnWake = !wasVisible && !outlineOnly && animate && drawable.isOutlineOnly();
+            boolean shouldAnimate = animate && (wasVisible || morphOnWake);
+            float targetAlpha = PixelUdfpsDimmedOverlayPolicy.overlayTargetAlpha(outlineOnly);
             drawable.setPressed(false);
             drawable.setExitFadeAlpha(1f);
-            drawable.transitionTo(false, dark, false, refreshColors);
+            drawable.transitionTo(outlineOnly, dark, shouldAnimate, refreshColors);
+            view.animate().cancel();
+            if (shouldAnimate && SystemAnimationScalePolicy.shouldAnimate(true)
+                    && Math.abs(view.getAlpha() - targetAlpha) > 0.005f) {
+                view.animate().alpha(targetAlpha).setDuration(ALPHA_TRANSITION_DURATION_MS).start();
+            } else if (Float.compare(view.getAlpha(), targetAlpha) != 0) {
+                view.setAlpha(targetAlpha);
+            }
             if (view.getVisibility() != View.VISIBLE) {
                 view.setVisibility(View.VISIBLE);
             }
@@ -85,18 +110,47 @@ final class PixelUdfpsDimmedIconOverlay {
     }
 
     void hide() {
-        runOnMain(() -> {
-            if (added && view.getVisibility() != View.GONE) {
-                view.setVisibility(View.GONE);
+        activeRequested = false;
+        final int token = visibilityGeneration.incrementAndGet();
+        runOnMain(() -> hideOnMainIfCurrent(token));
+    }
+
+    void hideAfterNextFrame(View frameAnchor) {
+        if (!activeRequested) {
+            return;
+        }
+        if (frameAnchor == null || !frameAnchor.isAttachedToWindow()) {
+            hide();
+            return;
+        }
+        final int token = visibilityGeneration.get();
+        frameAnchor.postOnAnimation(() -> {
+            if (visibilityGeneration.get() != token) {
+                return;
             }
+            runOnMain(() -> hideOnMainIfCurrent(token));
         });
     }
 
+    private void hideOnMainIfCurrent(int token) {
+        if (visibilityGeneration.get() != token) {
+            return;
+        }
+        activeRequested = false;
+        view.animate().cancel();
+        if (added && view.getVisibility() != View.GONE) {
+            view.setVisibility(View.GONE);
+        }
+    }
+
     void destroy() {
+        activeRequested = false;
+        visibilityGeneration.incrementAndGet();
         runOnMain(() -> {
             if (!added || windowManager == null) {
                 return;
             }
+            view.animate().cancel();
             try {
                 windowManager.removeViewImmediate(view);
             } catch (Throwable ignored) {

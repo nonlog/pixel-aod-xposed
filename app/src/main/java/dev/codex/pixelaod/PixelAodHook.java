@@ -3360,7 +3360,11 @@ final class PixelAodHook {
         Runnable apply = () -> {
             reapplyingWorkshopFpAlpha = true;
             try {
-                ModernHookBridge.callMethod(icon, "setBrightnessAlpha", pending);
+                try {
+                    ModernHookBridge.callMethod(icon, "setMaxBrightnessToAlpha", pending);
+                } catch (Throwable ignored) {
+                    ModernHookBridge.callMethod(icon, "setBrightnessAlpha", pending);
+                }
                 PixelAodLog.i("released pre-DOZE FP brightnessAlpha clamp"
                         + " applied=" + pending
                         + " reason=" + reason);
@@ -4303,10 +4307,32 @@ final class PixelAodHook {
             PixelAodLog.log(
                     "failed to hook OPlus OnScreenFpControl AOD sensor registration", t);
         }
+        try {
+            Class<?> uiMechClass = ModernHookBridge.findClass(
+                    OPLUS_ON_SCREEN_FINGERPRINT_UI_MECH, classLoader);
+            ModernHookBridge.hookAfter(uiMechClass, "startToAnimInDream", param -> {
+                if (param.thisObject == null || !isWorkshopMaskSuppressedInSession()
+                        || !PanoramicAodHardwareBridge.isHardwareChannelArmed()) {
+                    return;
+                }
+                try {
+                    java.lang.reflect.Field field = param.thisObject.getClass()
+                            .getDeclaredField("needDoFadeInAnimation");
+                    field.setAccessible(true);
+                    if (field.getBoolean(param.thisObject)) {
+                        field.setBoolean(param.thisObject, false);
+                        PixelAodLog.i("suppressed OPlus FP fade-in animation during Workshop direct DOZE");
+                    }
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (Throwable t) {
+            PixelAodLog.log("failed to hook OnScreenFingerprintUiMech#startToAnimInDream", t);
+        }
         boolean fpAlphaHooked = false;
         try {
             Class<?> fpIconClass = ModernHookBridge.findClass(OPLUS_ON_SCREEN_FP_ICON, classLoader);
-            ModernHookBridge.hookBefore(fpIconClass, "setBrightnessAlpha", param -> {
+            ModernHookBridge.HookCallback alphaClampHook = param -> {
                 if (reapplyingWorkshopFpAlpha || param.thisObject == null
                         || param.args == null || param.args.length == 0
                         || !(param.args[0] instanceof Float)) {
@@ -4352,7 +4378,12 @@ final class PixelAodHook {
                             + " lastInteractive=" + lastInteractiveFpBrightnessAlpha
                             + " displayState=" + deviceDisplayState);
                 }
-            }, float.class);
+            };
+            ModernHookBridge.hookBefore(fpIconClass, "setBrightnessAlpha", alphaClampHook, float.class);
+            try {
+                ModernHookBridge.hookBefore(fpIconClass, "setMaxBrightnessToAlpha", alphaClampHook, float.class);
+            } catch (Throwable ignored) {
+            }
             fpAlphaHooked = true;
         } catch (Throwable t) {
             PixelAodLog.log("failed to hook OnScreenFingerprintIcon#setBrightnessAlpha", t);

@@ -10,6 +10,7 @@ import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
+import android.graphics.drawable.Animatable;
 import android.graphics.drawable.Drawable;
 import android.os.Handler;
 import android.os.Looper;
@@ -74,6 +75,7 @@ final class PixelUdfpsController {
             "setVisibilityInAOD",
             "notifyShowAodIcon",
             "notifyHideAodIcon",
+            "notifyHighlightVisibleUpdate",
             "setOnDozeState",
             "setOnDreamingStart",
             "onDreamingStart",
@@ -138,6 +140,7 @@ final class PixelUdfpsController {
     private static final Map<Object, Runnable> DISCOVERY_RUNNABLES = new WeakHashMap<>();
     private static final Map<ImageView, ValueAnimator> EXIT_ANIMATORS = new WeakHashMap<>();
     private static final ThreadLocal<Boolean> IN_NOTIFY_HIDE_AOD_ICON = new ThreadLocal<>();
+    private static final ThreadLocal<Boolean> IN_PRIMARY_DRAWABLE_SWAP = new ThreadLocal<>();
     private static final Map<ImageView, PixelUdfpsGlowOverlay> GLOW_OVERLAYS = new WeakHashMap<>();
     private static final Map<ImageView, View.OnAttachStateChangeListener> HDR_ATTACH_LISTENERS = new WeakHashMap<>();
     private static final Map<ImageView, HdrSurfaceState> LAST_HDR_SURFACE_STATES =
@@ -186,6 +189,7 @@ final class PixelUdfpsController {
         hooked += hookPressedIconClass(classLoader);
         hooked += hookPressedIconMutations(classLoader);
         hooked += hookPrimaryIconVisibility(classLoader);
+        hooked += hookPrimaryIconDrawableGuard(classLoader);
         hooked += hookPressedAnimationDecisions(classLoader);
         hooked += hookNotifyHideAodFadeOut(classLoader);
         hooked += hookAsyncClasses(classLoader);
@@ -203,8 +207,29 @@ final class PixelUdfpsController {
             Class<?> clazz = ModernHookBridge.findClass(ICON_CLASS, classLoader);
             int count = 0;
             for (Method method : clazz.getDeclaredMethods()) {
-                if (!"setVisibility".equals(method.getName())
-                        || Modifier.isAbstract(method.getModifiers())) {
+                if (Modifier.isAbstract(method.getModifiers())) {
+                    continue;
+                }
+                if ("setMaxBrightnessToAlpha".equals(method.getName())) {
+                    final Method target = method;
+                    target.setAccessible(true);
+                    ModernHookBridge.hookAfter(target, param -> {
+                        if (!(param.thisObject instanceof ImageView)) {
+                            return;
+                        }
+                        ImageView icon = (ImageView) param.thisObject;
+                        Object uiMech = lastUiMech.get();
+                        if (uiMech != null && icon.getVisibility() == View.VISIBLE
+                                && isAod(uiMech) && isDimmedOverlayActive(icon)
+                                && isReplacementEnabled(icon.getContext())) {
+                            applyVisualStateNowOrPost(icon.getContext(), uiMech, icon,
+                                    "OnScreenFingerprintIcon#setMaxBrightnessToAlpha", false, false);
+                        }
+                    });
+                    count++;
+                    continue;
+                }
+                if (!"setVisibility".equals(method.getName())) {
                     continue;
                 }
                 final Method target = method;
@@ -232,6 +257,57 @@ final class PixelUdfpsController {
             return count;
         } catch (Throwable throwable) {
             PixelAodLog.log("failed to hook Pixel UDFPS primary icon visibility", throwable);
+            return 0;
+        }
+    }
+
+    private static int hookPrimaryIconDrawableGuard(ClassLoader classLoader) {
+        try {
+            final Class<?> iconClass = ModernHookBridge.findClass(ICON_CLASS, classLoader);
+            ModernHookBridge.hookBefore(ImageView.class, "setImageDrawable", param -> {
+                if (param.thisObject == null || param.thisObject.getClass() != iconClass) {
+                    return;
+                }
+                if (Boolean.TRUE.equals(IN_PRIMARY_DRAWABLE_SWAP.get())) {
+                    return;
+                }
+                Object arg = (param.args != null && param.args.length > 0) ? param.args[0] : null;
+                if (!(arg instanceof Drawable) || arg instanceof PixelUdfpsDrawable) {
+                    return;
+                }
+                ImageView icon = (ImageView) param.thisObject;
+                Context context = icon.getContext();
+                if (!isReplacementEnabled(context)) {
+                    return;
+                }
+                Drawable requested = (Drawable) arg;
+                Object uiMech = lastUiMech.get();
+                if (uiMech != null
+                        && readBooleanField(uiMech, "isTouchDownNow")
+                        && !PixelUdfpsPressedVisualPolicy.suppressVendorPressedAnimation(
+                                isHdrPressEffectEnabled(context))
+                        && isPressedAnimDrawable(uiMech, requested)) {
+                    return;
+                }
+                if (!(requested instanceof Animatable)) {
+                    rememberOriginalWithDrawable(icon, requested);
+                } else if (((Animatable) requested).isRunning()) {
+                    ((Animatable) requested).stop();
+                }
+                PixelUdfpsDrawable existing = existingPixelDrawable(icon);
+                if (existing == null) {
+                    existing = pixelDrawable(icon, context, uiMech != null && isAod(uiMech));
+                }
+                if (icon.getDrawable() == existing) {
+                    param.setResult(null);
+                } else {
+                    param.args[0] = existing;
+                }
+            }, Drawable.class);
+            PixelAodLog.log("hooked Pixel UDFPS primary icon drawable guard class=" + ICON_CLASS);
+            return 1;
+        } catch (Throwable throwable) {
+            PixelAodLog.log("failed to hook Pixel UDFPS primary icon drawable guard", throwable);
             return 0;
         }
     }
@@ -408,7 +484,12 @@ final class PixelUdfpsController {
                         return;
                     }
                     rememberUiMech(uiMech);
-                    handleVisualCallback(contextFrom(param, uiMech), uiMech,
+                    Context hookCtx = contextFrom(param, uiMech);
+                    if (uiMechClass && "startToAnimInDream".equals(target.getName())
+                            && isReplacementEnabled(hookCtx)) {
+                        writeBooleanField(uiMech, "needDoFadeInAnimation", false);
+                    }
+                    handleVisualCallback(hookCtx, uiMech,
                             target.getName(), param.args, source);
                 });
                 count++;
@@ -517,7 +598,11 @@ final class PixelUdfpsController {
                         Object uiMech = readObjectField(param.thisObject, "this$0");
                         if (uiMech != null) {
                             rememberUiMech(uiMech);
-                            requestVisualState(contextFrom(null, uiMech), uiMech,
+                            Context asyncCtx = contextFrom(null, uiMech);
+                            if (isReplacementEnabled(asyncCtx)) {
+                                stopVendorFadeInDrawableIfRunning(uiMech);
+                            }
+                            requestVisualState(asyncCtx, uiMech,
                                     source, false, true);
                         }
                     });
@@ -807,18 +892,24 @@ final class PixelUdfpsController {
         // refreshes clobber brightnessAlpha back to full HBM intensity.
         drawable.setExitFadeAlpha(1f);
         boolean dark = isDark(resolved);
-        boolean hasDimLayer = findViewField(uiMech, "dimLayer", "mDimLayer") != null;
+        View dimLayer = findViewField(uiMech, "dimLayer", "mDimLayer");
+        boolean hasDimLayer = dimLayer != null;
+        boolean dimLayerVisible = dimLayer != null
+                && dimLayer.getVisibility() == View.VISIBLE
+                && dimLayer.isAttachedToWindow();
+        boolean onDozeState = readBooleanField(uiMech, "onDozeState");
         boolean primaryOutlineOnly = hasDimLayer || aod;
         boolean transitionAnimate = !hasDimLayer && animate && !(force && drawable.isOutlineOnly() == aod);
         drawable.transitionTo(primaryOutlineOnly, dark, transitionAnimate, force);
         boolean hdrEnabled = isHdrPressEffectEnabled(resolved);
         boolean useDimmedOverlay = updateDimmedIconOverlay(
-                uiMech, icon, resolved, hasDimLayer, aod, liveTouchDown, dark, force);
+                uiMech, icon, resolved, hasDimLayer, dimLayerVisible, aod, onDozeState,
+                liveTouchDown, dark, animate, force);
         drawable.setSuppressedByDimmedOverlay(useDimmedOverlay);
         drawable.setPressed(PixelUdfpsPressedVisualPolicy.primaryDrawablePressed(
                 liveTouchDown, hdrEnabled));
         if (icon.getDrawable() != drawable) {
-            icon.setImageDrawable(drawable);
+            setPrimaryImageDrawableUnchecked(icon, drawable);
         }
         ImageView pressedIcon = findPressedIcon(uiMech);
         dispatchViewOperation(pressedIcon, source + "#pressed", () -> {
@@ -880,13 +971,22 @@ final class PixelUdfpsController {
     }
 
     private static boolean updateDimmedIconOverlay(Object uiMech, ImageView icon,
-            Context context, boolean hasDimLayer, boolean aod, boolean liveTouchDown,
-            boolean dark, boolean refreshColors) {
+            Context context, boolean hasDimLayer, boolean dimLayerVisible, boolean aod,
+            boolean onDozeState, boolean liveTouchDown, boolean dark,
+            boolean animate, boolean refreshColors) {
         if (uiMech == null || icon == null || context == null) {
             return false;
         }
-        if (!hasDimLayer || aod || liveTouchDown || icon.getVisibility() != View.VISIBLE) {
-            hideDimmedIconOverlay(icon);
+        boolean primaryVisible = icon.getVisibility() == View.VISIBLE;
+        if (!PixelUdfpsDimmedOverlayPolicy.shouldUseDimmedOverlay(
+                hasDimLayer, dimLayerVisible, aod, onDozeState,
+                liveTouchDown, primaryVisible, icon.getAlpha())) {
+            if (PixelUdfpsDimmedOverlayPolicy.shouldDeferOverlayHideForAodHandoff(
+                    aod, liveTouchDown, primaryVisible)) {
+                hideDimmedIconOverlayAfterNextFrame(icon);
+            } else {
+                hideDimmedIconOverlay(icon);
+            }
             return false;
         }
         int width = icon.getWidth();
@@ -913,12 +1013,24 @@ final class PixelUdfpsController {
         synchronized (DIMMED_OVERLAYS) {
             overlay = DIMMED_OVERLAYS.get(icon);
             if (overlay == null) {
-                overlay = new PixelUdfpsDimmedIconOverlay(context.getApplicationContext(), dark);
+                overlay = new PixelUdfpsDimmedIconOverlay(
+                        context.getApplicationContext(), aod, dark);
                 DIMMED_OVERLAYS.put(icon, overlay);
             }
         }
-        overlay.show(centerX, centerY, dark, refreshColors);
+        overlay.show(centerX, centerY, aod, dark, animate, refreshColors);
         return true;
+    }
+
+    private static boolean isDimmedOverlayActive(ImageView icon) {
+        if (icon == null) {
+            return false;
+        }
+        PixelUdfpsDimmedIconOverlay overlay;
+        synchronized (DIMMED_OVERLAYS) {
+            overlay = DIMMED_OVERLAYS.get(icon);
+        }
+        return overlay != null && overlay.isActiveRequested();
     }
 
     private static void hideDimmedIconOverlay(ImageView icon) {
@@ -931,6 +1043,68 @@ final class PixelUdfpsController {
         }
         if (overlay != null) {
             overlay.hide();
+        }
+    }
+
+    private static void hideDimmedIconOverlayAfterNextFrame(ImageView icon) {
+        if (icon == null) {
+            return;
+        }
+        PixelUdfpsDimmedIconOverlay overlay;
+        synchronized (DIMMED_OVERLAYS) {
+            overlay = DIMMED_OVERLAYS.get(icon);
+        }
+        if (overlay != null) {
+            overlay.hideAfterNextFrame(icon);
+        }
+    }
+
+    private static void applyVisualStateNowOrPost(Context context, Object uiMech, ImageView icon,
+            String source, boolean animate, boolean force) {
+        if (icon == null || uiMech == null) {
+            return;
+        }
+        Runnable apply = () -> applyVisualState(context, uiMech, source, animate, force, false);
+        if (icon.getHandler() != null && Looper.myLooper() == icon.getHandler().getLooper()) {
+            apply.run();
+        } else {
+            icon.post(apply);
+        }
+    }
+
+    private static PixelUdfpsDrawable existingPixelDrawable(ImageView icon) {
+        if (icon == null) {
+            return null;
+        }
+        synchronized (DRAWABLES) {
+            return DRAWABLES.get(icon);
+        }
+    }
+
+    private static void setPrimaryImageDrawableUnchecked(ImageView icon, Drawable drawable) {
+        IN_PRIMARY_DRAWABLE_SWAP.set(Boolean.TRUE);
+        try {
+            icon.setImageDrawable(drawable);
+        } finally {
+            IN_PRIMARY_DRAWABLE_SWAP.remove();
+        }
+    }
+
+    private static boolean isPressedAnimDrawable(Object uiMech, Drawable candidate) {
+        if (uiMech == null || candidate == null) {
+            return false;
+        }
+        return candidate == readObjectField(uiMech, "pressedAnimDrawable")
+                || candidate == readObjectField(uiMech, "pressedAnimDrawableTmp");
+    }
+
+    private static void stopVendorFadeInDrawableIfRunning(Object uiMech) {
+        Object fadeIn = readObjectField(uiMech, "fadeInAnimDrawable");
+        if (fadeIn instanceof Animatable && ((Animatable) fadeIn).isRunning()) {
+            try {
+                ((Animatable) fadeIn).stop();
+            } catch (Throwable ignored) {
+            }
         }
     }
 
@@ -1332,7 +1506,7 @@ final class PixelUdfpsController {
             pixel = DRAWABLES.remove(icon);
         }
         if (pixel != null && icon.getDrawable() == pixel) {
-            icon.setImageDrawable(original);
+            setPrimaryImageDrawableUnchecked(icon, original);
         }
         if (pixel != null || originalBackground != null) {
             icon.setBackground(originalBackground);
@@ -1395,11 +1569,15 @@ final class PixelUdfpsController {
     }
 
     private static void rememberOriginal(ImageView icon) {
+        rememberOriginalWithDrawable(icon, icon.getDrawable());
+    }
+
+    private static void rememberOriginalWithDrawable(ImageView icon, Drawable drawable) {
         synchronized (ORIGINAL_DRAWABLES) {
             if (ORIGINAL_DRAWABLES.containsKey(icon)) {
                 return;
             }
-            ORIGINAL_DRAWABLES.put(icon, icon.getDrawable());
+            ORIGINAL_DRAWABLES.put(icon, drawable instanceof PixelUdfpsDrawable ? null : drawable);
             ORIGINAL_BACKGROUNDS.put(icon, icon.getBackground());
             ORIGINAL_TINTS.put(icon, icon.getImageTintList());
             ORIGINAL_FILTERS.put(icon, icon.getColorFilter());
@@ -1671,7 +1849,7 @@ final class PixelUdfpsController {
         Runnable start = () -> {
             cancelCustomAodExit(icon);
             if (icon.getDrawable() != targetDrawable) {
-                icon.setImageDrawable(targetDrawable);
+                setPrimaryImageDrawableUnchecked(icon, targetDrawable);
             }
             if (!SystemAnimationScalePolicy.animationsEnabled()) {
                 targetDrawable.setExitFadeAlpha(0f);
@@ -2000,6 +2178,25 @@ final class PixelUdfpsController {
     private static boolean readBooleanField(Object receiver, String fieldName) {
         Object value = readObjectField(receiver, fieldName);
         return value instanceof Boolean && (Boolean) value;
+    }
+
+    private static void writeBooleanField(Object receiver, String fieldName, boolean value) {
+        if (receiver == null || fieldName == null) {
+            return;
+        }
+        Class<?> current = receiver.getClass();
+        while (current != null) {
+            try {
+                Field field = current.getDeclaredField(fieldName);
+                field.setAccessible(true);
+                field.setBoolean(receiver, value);
+                return;
+            } catch (NoSuchFieldException ignored) {
+                current = current.getSuperclass();
+            } catch (Throwable ignored) {
+                return;
+            }
+        }
     }
 
     private static Boolean firstBoolean(Object[] args) {
