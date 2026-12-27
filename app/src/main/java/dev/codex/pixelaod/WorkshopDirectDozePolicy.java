@@ -252,10 +252,20 @@ final class WorkshopDirectDozePolicy {
         int light = clampBrightness255(
                 levelOfLight > 0 ? levelOfLight : DEFAULT_WORKSHOP_LIGHT_LEVEL);
         int base = isDarkEnv ? dark : light;
-        if (currentScreenBrightness > 0 && maxScreenBrightness > 0f
-                && !Float.isNaN(maxScreenBrightness) && !Float.isInfinite(maxScreenBrightness)) {
-            int currentAs255 = clampBrightness255(
-                    Math.round((currentScreenBrightness / maxScreenBrightness) * 255.0f));
+        if (currentScreenBrightness > 0) {
+            int currentAs255;
+            if (currentScreenBrightness <= 255) {
+                // Settings.System.SCREEN_BRIGHTNESS inside ColorOS SystemUI is already
+                // normalized to 0..255 (matching OnScreenBrightnessUtils / 255.0f).
+                currentAs255 = clampBrightness255(currentScreenBrightness);
+            } else if (maxScreenBrightness > 255f
+                    && !Float.isNaN(maxScreenBrightness)
+                    && !Float.isInfinite(maxScreenBrightness)) {
+                currentAs255 = clampBrightness255(
+                        Math.round((currentScreenBrightness / maxScreenBrightness) * 255.0f));
+            } else {
+                currentAs255 = 255;
+            }
             return Math.min(base, currentAs255);
         }
         return base;

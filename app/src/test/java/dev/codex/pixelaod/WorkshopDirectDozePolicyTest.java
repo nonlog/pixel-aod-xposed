@@ -422,12 +422,20 @@ public class WorkshopDirectDozePolicyTest {
 
     @Test
     public void clampsInitialPanoramicDozeBrightnessToAvoidBrighteningInDimRooms() {
+        // Normalized 0..255 Settings.System values inside ColorOS SystemUI.
+        assertEquals(72, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
+                32, 72, false, 92, 8191.0f));
+        assertEquals(25, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
+                32, 72, false, 25, 8191.0f));
+        assertEquals(32, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
+                32, 72, true, 92, 8191.0f));
+        assertEquals(16, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
+                32, 72, true, 16, 8191.0f));
+        // Raw >255 hardware-scale brightness values still rescale cleanly.
         assertEquals(72, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
                 32, 72, false, 2788, 8191.0f));
         assertEquals(25, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
                 32, 72, false, 800, 8191.0f));
-        assertEquals(32, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
-                32, 72, true, 2788, 8191.0f));
         assertEquals(16, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
                 32, 72, true, 500, 8191.0f));
         assertEquals(72, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(

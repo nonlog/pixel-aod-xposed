@@ -237,17 +237,23 @@ final class PanoramicAodHardwareBridge {
         int targetLevel = WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
                 levelOfDark, levelOfLight, isDarkEnv, currentScreen, maxScreen);
         float targetNit = targetLevel <= levelOfDark ? 10.0f : 50.0f;
+        float targetFloat = targetLevel / 255.0f;
         try {
-            Method setDozeBrightness = findMethodInHierarchy(
-                    aodDisplayUtil.getClass(), "setDozeScreenBrightness",
-                    float.class, int.class);
-            if (setDozeBrightness == null) {
-                return false;
+            boolean applied = applyDozeScreenBrightnessFloat(aodDisplayUtil, targetFloat);
+            if (!applied) {
+                Method setDozeBrightness = findMethodInHierarchy(
+                        aodDisplayUtil.getClass(), "setDozeScreenBrightness",
+                        float.class, int.class);
+                if (setDozeBrightness == null) {
+                    return false;
+                }
+                setDozeBrightness.invoke(aodDisplayUtil, targetNit, targetLevel);
             }
-            setDozeBrightness.invoke(aodDisplayUtil, targetNit, targetLevel);
             PixelAodLog.i("pre-applied Panoramic initial DOZE brightness"
                     + " reason=" + reason
                     + " targetLevel=" + targetLevel
+                    + " targetFloat=" + targetFloat
+                    + " directFloat=" + applied
                     + " dark=" + levelOfDark
                     + " light=" + levelOfLight
                     + " isDarkEnv=" + isDarkEnv
@@ -523,6 +529,34 @@ final class PanoramicAodHardwareBridge {
             return Settings.Secure.putInt(cr, key, value);
         } catch (Throwable t) {
             PixelAodLog.log("failed to write Settings.Secure." + key + "=" + value, t);
+            return false;
+        }
+    }
+
+    private static boolean applyDozeScreenBrightnessFloat(Object aodDisplayUtil, float brightness) {
+        if (aodDisplayUtil == null) {
+            return false;
+        }
+        try {
+            Field dozeServiceField = findFieldInHierarchy(
+                    aodDisplayUtil.getClass(), "mDozeService");
+            if (dozeServiceField == null) {
+                return false;
+            }
+            Object ref = dozeServiceField.get(aodDisplayUtil);
+            Object dozeService = ref instanceof WeakReference<?>
+                    ? ((WeakReference<?>) ref).get() : ref;
+            if (dozeService == null) {
+                return false;
+            }
+            Method setFloat = findMethodInHierarchy(
+                    dozeService.getClass(), "setDozeScreenBrightness", float.class);
+            if (setFloat == null) {
+                return false;
+            }
+            setFloat.invoke(dozeService, brightness);
+            return true;
+        } catch (Throwable ignored) {
             return false;
         }
     }
