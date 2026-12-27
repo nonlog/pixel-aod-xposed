@@ -22,6 +22,11 @@ final class WorkshopDirectDozePolicy {
     static final long CONTINUOUS_HIDE_PULSE_WINDOW_MILLIS = 1_500L;
     static final long POST_TERMINAL_OFF_STALE_DOZE_WINDOW_MILLIS = 600L;
     static final int LOW_BATTERY_HOLD_MIN_PERCENT = 10;
+    static final int PANORAMIC_SMT_HOLD_LOCKSCREEN_MILLIS = 250;
+    static final int PANORAMIC_SMT_HOLD_DESKTOP_MILLIS = 300;
+    static final long PANORAMIC_FORCE_OFF_DELAY_MILLIS = 50L;
+    static final int DEFAULT_WORKSHOP_DARK_LEVEL = 32;
+    static final int DEFAULT_WORKSHOP_LIGHT_LEVEL = 71;
 
     private WorkshopDirectDozePolicy() {
     }
@@ -180,8 +185,9 @@ final class WorkshopDirectDozePolicy {
     }
 
     static boolean shouldSkipSmtFpHide(boolean hideInSmt, boolean maskSuppressedInSession,
-            boolean interactive, boolean proximityBlocked) {
-        return hideInSmt && maskSuppressedInSession && !interactive && !proximityBlocked;
+            boolean panoramicChannelArmed, boolean interactive, boolean proximityBlocked) {
+        return hideInSmt && maskSuppressedInSession && !panoramicChannelArmed
+                && !interactive && !proximityBlocked;
     }
 
     static boolean shouldUsePanoramicHardwareChannel(boolean moduleEnabled,
@@ -198,5 +204,64 @@ final class WorkshopDirectDozePolicy {
                 && workshopSessionActive && panoramicChannelArmed
                 && !interactive && !proximityBlocked
                 && nativeAodEligible && !ambientDenied;
+    }
+
+    static boolean shouldDelayFpUntilDozeForPanoramic(boolean moduleEnabled,
+            boolean customAodEnabled, boolean panoramicChannelArmed, int aodProcessType,
+            boolean interactive, boolean proximityBlocked,
+            boolean nativeAodEligible, boolean ambientDenied) {
+        return moduleEnabled && customAodEnabled && panoramicChannelArmed
+                && isSupportedWorkshopProcessType(aodProcessType)
+                && !interactive && !proximityBlocked
+                && nativeAodEligible && !ambientDenied;
+    }
+
+    static int resolvePanoramicSmtHoldDurationMillis(int requestedDurationMillis,
+            boolean reshowWhileDreaming, boolean moduleEnabled, boolean customAodEnabled,
+            boolean panoramicChannelArmed, int aodProcessType, boolean proximityBlocked,
+            boolean nativeAodEligible, boolean ambientDenied) {
+        if (requestedDurationMillis <= 0 || reshowWhileDreaming
+                || !moduleEnabled || !customAodEnabled || !panoramicChannelArmed
+                || !isSupportedWorkshopProcessType(aodProcessType)
+                || proximityBlocked || !nativeAodEligible || ambientDenied) {
+            return requestedDurationMillis;
+        }
+        int cap = aodProcessType == PROCESS_TYPE_WORKSHOP_NORMAL
+                ? PANORAMIC_SMT_HOLD_DESKTOP_MILLIS
+                : PANORAMIC_SMT_HOLD_LOCKSCREEN_MILLIS;
+        return Math.min(requestedDurationMillis, cap);
+    }
+
+    static long resolvePanoramicForceOffDelayMillis(long stockDurationMillis,
+            boolean moduleEnabled, boolean customAodEnabled, boolean panoramicChannelArmed,
+            boolean maskSuppressedInSession, int aodProcessType,
+            boolean interactive, boolean proximityBlocked) {
+        if (!moduleEnabled || !customAodEnabled || !panoramicChannelArmed
+                || !maskSuppressedInSession || !isSupportedWorkshopProcessType(aodProcessType)
+                || interactive || proximityBlocked
+                || stockDurationMillis <= PANORAMIC_FORCE_OFF_DELAY_MILLIS) {
+            return stockDurationMillis;
+        }
+        return PANORAMIC_FORCE_OFF_DELAY_MILLIS;
+    }
+
+    static int resolveInitialPanoramicDozeBrightnessLevel(int levelOfDark, int levelOfLight,
+            boolean isDarkEnv, int currentScreenBrightness, float maxScreenBrightness) {
+        int dark = clampBrightness255(
+                levelOfDark > 0 ? levelOfDark : DEFAULT_WORKSHOP_DARK_LEVEL);
+        int light = clampBrightness255(
+                levelOfLight > 0 ? levelOfLight : DEFAULT_WORKSHOP_LIGHT_LEVEL);
+        int base = isDarkEnv ? dark : light;
+        if (currentScreenBrightness > 0 && maxScreenBrightness > 0f
+                && !Float.isNaN(maxScreenBrightness) && !Float.isInfinite(maxScreenBrightness)) {
+            int currentAs255 = clampBrightness255(
+                    Math.round((currentScreenBrightness / maxScreenBrightness) * 255.0f));
+            return Math.min(base, currentAs255);
+        }
+        return base;
+    }
+
+    private static int clampBrightness255(int level) {
+        return Math.max(1, Math.min(255, level));
     }
 }

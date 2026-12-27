@@ -3932,6 +3932,132 @@ final class PixelAodHook {
                 PixelAodLog.log("failed to hook AODDisplayUtil#requestScreenState", t);
             }
         }
+        boolean smtHoldHooked = false;
+        boolean forceOffDelayHooked = false;
+        boolean fpDelayHooked = false;
+        if (resolvedDisplayUtilClass != null) {
+            try {
+                ModernHookBridge.hookBefore(resolvedDisplayUtilClass,
+                        "requestScreenStateWhileDreamingStart", param -> {
+                    if (param.args == null || param.args.length < 3
+                            || !(param.args[0] instanceof Integer)
+                            || !(param.args[2] instanceof Boolean)) {
+                        return;
+                    }
+                    int requestedDuration = (Integer) param.args[0];
+                    String reason = param.args[1] instanceof String ? (String) param.args[1] : "";
+                    boolean reshow = (Boolean) param.args[2];
+                    Context context = resolveOplusHookContext(param.thisObject, null);
+                    if (context == null) {
+                        return;
+                    }
+                    boolean moduleEnabled = PixelAodSettings.getBoolean(
+                            context, PixelAodSettings.KEY_MODULE_ENABLED, true);
+                    boolean customAodEnabled = PixelAodSettings.getBoolean(
+                            context, PixelAodSettings.KEY_CUSTOM_AOD, true);
+                    int processType = readOplusIntMethod(
+                            param.thisObject, "getAODProcessType", -1);
+                    boolean proximityBlocked = PixelAodClockView.isPocketGuardActive();
+                    NativeAodAvailabilityAdapter.Decision nativeAod =
+                            NativeAodAvailabilityAdapter.read(context, true);
+                    boolean nativeAodEligible =
+                            nativeAod.configuredEligible && nativeAod.scheduleWindowEligible;
+                    boolean ambientDenied =
+                            PixelAodRuntimeState.vendorAmbientSuppressionSnapshot()
+                                    .baseAodDenied();
+                    boolean panoramicArmed = PanoramicAodHardwareBridge.isHardwareChannelArmed();
+                    int adjustedDuration = WorkshopDirectDozePolicy
+                            .resolvePanoramicSmtHoldDurationMillis(
+                                    requestedDuration, reshow, moduleEnabled, customAodEnabled,
+                                    panoramicArmed, processType, proximityBlocked,
+                                    nativeAodEligible, ambientDenied);
+                    if (adjustedDuration != requestedDuration) {
+                        param.args[0] = adjustedDuration;
+                        PanoramicAodHardwareBridge.preApplyInitialDozeBrightness(
+                                context, param.thisObject, reason);
+                        PixelAodLog.i("shortened OPlus Workshop SMT hold for Panoramic DOZE"
+                                + " reason=" + reason
+                                + " processType=" + processType
+                                + " requested=" + requestedDuration
+                                + " adjusted=" + adjustedDuration);
+                    }
+                }, int.class, String.class, boolean.class);
+                smtHoldHooked = true;
+            } catch (Throwable t) {
+                PixelAodLog.log(
+                        "failed to hook AODDisplayUtil#requestScreenStateWhileDreamingStart", t);
+            }
+            try {
+                ModernHookBridge.hookAfter(resolvedDisplayUtilClass, "getDurationForceOFF",
+                        param -> {
+                    if (!(param.getResult() instanceof Long)) {
+                        return;
+                    }
+                    long stockDuration = (Long) param.getResult();
+                    Context context = resolveOplusHookContext(param.thisObject, null);
+                    if (context == null) {
+                        return;
+                    }
+                    boolean moduleEnabled = PixelAodSettings.getBoolean(
+                            context, PixelAodSettings.KEY_MODULE_ENABLED, true);
+                    boolean customAodEnabled = PixelAodSettings.getBoolean(
+                            context, PixelAodSettings.KEY_CUSTOM_AOD, true);
+                    int processType = readOplusIntMethod(
+                            param.thisObject, "getAODProcessType", -1);
+                    boolean interactive = PixelAodClockView.isDeviceInteractive(context);
+                    boolean proximityBlocked = PixelAodClockView.isPocketGuardActive();
+                    long adjusted = WorkshopDirectDozePolicy.resolvePanoramicForceOffDelayMillis(
+                            stockDuration, moduleEnabled, customAodEnabled,
+                            PanoramicAodHardwareBridge.isHardwareChannelArmed(),
+                            isWorkshopMaskSuppressedInSession(), processType,
+                            interactive, proximityBlocked);
+                    if (adjusted != stockDuration) {
+                        param.setResult(adjusted);
+                    }
+                });
+                forceOffDelayHooked = true;
+            } catch (Throwable t) {
+                PixelAodLog.log("failed to hook AODDisplayUtil#getDurationForceOFF", t);
+            }
+            try {
+                ModernHookBridge.hookAfter(resolvedDisplayUtilClass,
+                        "isFpDelayUntilDozeAodProcessType", param -> {
+                    if (!Boolean.FALSE.equals(param.getResult())) {
+                        return;
+                    }
+                    Context context = resolveOplusHookContext(param.thisObject, null);
+                    if (context == null) {
+                        return;
+                    }
+                    boolean moduleEnabled = PixelAodSettings.getBoolean(
+                            context, PixelAodSettings.KEY_MODULE_ENABLED, true);
+                    boolean customAodEnabled = PixelAodSettings.getBoolean(
+                            context, PixelAodSettings.KEY_CUSTOM_AOD, true);
+                    int processType = readOplusIntMethod(
+                            param.thisObject, "getAODProcessType", -1);
+                    boolean interactive = PixelAodClockView.isDeviceInteractive(context);
+                    boolean proximityBlocked = PixelAodClockView.isPocketGuardActive();
+                    NativeAodAvailabilityAdapter.Decision nativeAod =
+                            NativeAodAvailabilityAdapter.read(context, true);
+                    boolean nativeAodEligible =
+                            nativeAod.configuredEligible && nativeAod.scheduleWindowEligible;
+                    boolean ambientDenied =
+                            PixelAodRuntimeState.vendorAmbientSuppressionSnapshot()
+                                    .baseAodDenied();
+                    if (WorkshopDirectDozePolicy.shouldDelayFpUntilDozeForPanoramic(
+                            moduleEnabled, customAodEnabled,
+                            PanoramicAodHardwareBridge.isHardwareChannelArmed(),
+                            processType, interactive, proximityBlocked,
+                            nativeAodEligible, ambientDenied)) {
+                        param.setResult(Boolean.TRUE);
+                    }
+                });
+                fpDelayHooked = true;
+            } catch (Throwable t) {
+                PixelAodLog.log(
+                        "failed to hook AODDisplayUtil#isFpDelayUntilDozeAodProcessType", t);
+            }
+        }
         boolean fpVisHooked = false;
         try {
             Class<?> smtClass = ModernHookBridge.findClass(
@@ -3948,6 +4074,7 @@ final class PixelAodHook {
                 boolean proximityBlocked = PixelAodClockView.isPocketGuardActive();
                 if (!WorkshopDirectDozePolicy.shouldSkipSmtFpHide(
                         hideInSmt, isWorkshopMaskSuppressedInSession(),
+                        PanoramicAodHardwareBridge.isHardwareChannelArmed(),
                         interactive, proximityBlocked)) {
                     return;
                 }
@@ -4000,6 +4127,9 @@ final class PixelAodHook {
         PixelAodLog.i("installed OPlus Workshop direct DOZE hooks maskHooked=" + maskHooked
                 + " forceOffHooked=" + forceOffHooked
                 + " transitHooked=" + transitHooked
+                + " smtHoldHooked=" + smtHoldHooked
+                + " forceOffDelayHooked=" + forceOffDelayHooked
+                + " fpDelayHooked=" + fpDelayHooked
                 + " fpVisHooked=" + fpVisHooked
                 + " fpSensorHooked=" + fpSensorHooked);
     }

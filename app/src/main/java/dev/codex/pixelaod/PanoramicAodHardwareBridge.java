@@ -31,6 +31,15 @@ final class PanoramicAodHardwareBridge {
             "com.oplus.systemui.aod.utils.OplusOSAodManager";
     private static final String CLASS_OPLUS_ADFR_REFRESH_RATE_CONTROLLER =
             "com.oplus.keyguard.utils.OplusAdfrRefreshRateController";
+    private static final String CLASS_WORKSHOP_AOD_LIGHT_CONTROLLER =
+            "com.oplus.systemui.aod.sensor.backlight.OplusWorkShopAODLightController";
+    private static final String CLASS_AOD_SENSOR_MANAGER =
+            "com.oplus.systemui.aod.sensor.AodSensorManager";
+    private static final String CLASS_OPLUS_DISPLAY_MANAGER =
+            "android.hardware.display.OplusDisplayManager";
+
+    private static final ThreadLocal<Boolean> IN_SET_DOZE_BRIGHTNESS_FROM_ENV =
+            new ThreadLocal<>();
 
     private static volatile ClassLoader cachedClassLoader;
     private static volatile WeakReference<Object> lastSmoothTransitionController =
@@ -156,12 +165,99 @@ final class PanoramicAodHardwareBridge {
         } catch (Throwable t) {
             PixelAodLog.log("SmoothTransitionController not found for Panoramic hardware bridge", t);
         }
+        boolean lightClampHooked = installWorkshopLightClampHooks(classLoader);
         hooksInstalled = displayStateHooked || backlightHooked || enterCtrlHooked;
         PixelAodLog.i("installed Panoramic AOD hardware bridge hooks"
                 + " displayStateHooked=" + displayStateHooked
                 + " backlightHooked=" + backlightHooked
                 + " enterCtrlHooked=" + enterCtrlHooked
-                + " leaveCtrlHooked=" + leaveCtrlHooked);
+                + " leaveCtrlHooked=" + leaveCtrlHooked
+                + " lightClampHooked=" + lightClampHooked);
+    }
+
+    private static boolean installWorkshopLightClampHooks(ClassLoader classLoader) {
+        try {
+            Class<?> lightClass = ModernHookBridge.findClass(
+                    CLASS_WORKSHOP_AOD_LIGHT_CONTROLLER, classLoader);
+            ModernHookBridge.hookBefore(lightClass, "setDozeBrightnessFromEnv", param -> {
+                IN_SET_DOZE_BRIGHTNESS_FROM_ENV.set(Boolean.TRUE);
+            });
+            ModernHookBridge.hookAfter(lightClass, "setDozeBrightnessFromEnv", param -> {
+                IN_SET_DOZE_BRIGHTNESS_FROM_ENV.remove();
+            });
+            ModernHookBridge.hookBefore(lightClass, "setAodBrightness", param -> {
+                if (!Boolean.TRUE.equals(IN_SET_DOZE_BRIGHTNESS_FROM_ENV.get())
+                        || !hardwareChannelArmed
+                        || param.args == null || param.args.length == 0
+                        || !(param.args[0] instanceof Integer)) {
+                    return;
+                }
+                Context ctx = resolveContext(param.thisObject, null);
+                if (ctx == null || !shouldArmForContext(ctx)) {
+                    return;
+                }
+                int requested = (Integer) param.args[0];
+                int currentScreen = readCurrentScreenBrightness(ctx);
+                float maxScreen = readNormalMaxScreenBrightness(classLoader, currentScreen);
+                int clamped = WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
+                        requested, requested, false, currentScreen, maxScreen);
+                if (clamped < requested) {
+                    param.args[0] = clamped;
+                    PixelAodLog.i("clamped Workshop initial DOZE brightness"
+                            + " requested=" + requested
+                            + " clamped=" + clamped
+                            + " currentScreen=" + currentScreen
+                            + " maxScreen=" + maxScreen);
+                }
+            }, int.class);
+            return true;
+        } catch (Throwable t) {
+            PixelAodLog.log("failed to hook OplusWorkShopAODLightController initial clamp", t);
+            return false;
+        }
+    }
+
+    static boolean preApplyInitialDozeBrightness(Context context, Object aodDisplayUtil,
+            String reason) {
+        if (context == null || aodDisplayUtil == null || !hardwareChannelArmed
+                || !shouldArmForContext(context)) {
+            return false;
+        }
+        ClassLoader loader = cachedClassLoader;
+        if (loader == null) {
+            loader = aodDisplayUtil.getClass().getClassLoader();
+        }
+        int levelOfDark = readStaticIntField(loader, CLASS_WORKSHOP_AOD_LIGHT_CONTROLLER,
+                "levelOfDark", WorkshopDirectDozePolicy.DEFAULT_WORKSHOP_DARK_LEVEL);
+        int levelOfLight = readStaticIntField(loader, CLASS_WORKSHOP_AOD_LIGHT_CONTROLLER,
+                "levelOfLight", WorkshopDirectDozePolicy.DEFAULT_WORKSHOP_LIGHT_LEVEL);
+        boolean isDarkEnv = readCurrentLightControllerDarkEnv(loader, context);
+        int currentScreen = readCurrentScreenBrightness(context);
+        float maxScreen = readNormalMaxScreenBrightness(loader, currentScreen);
+        int targetLevel = WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
+                levelOfDark, levelOfLight, isDarkEnv, currentScreen, maxScreen);
+        float targetNit = targetLevel <= levelOfDark ? 10.0f : 50.0f;
+        try {
+            Method setDozeBrightness = findMethodInHierarchy(
+                    aodDisplayUtil.getClass(), "setDozeScreenBrightness",
+                    float.class, int.class);
+            if (setDozeBrightness == null) {
+                return false;
+            }
+            setDozeBrightness.invoke(aodDisplayUtil, targetNit, targetLevel);
+            PixelAodLog.i("pre-applied Panoramic initial DOZE brightness"
+                    + " reason=" + reason
+                    + " targetLevel=" + targetLevel
+                    + " dark=" + levelOfDark
+                    + " light=" + levelOfLight
+                    + " isDarkEnv=" + isDarkEnv
+                    + " currentScreen=" + currentScreen
+                    + " maxScreen=" + maxScreen);
+            return true;
+        } catch (Throwable t) {
+            PixelAodLog.log("failed to pre-apply Panoramic initial DOZE brightness", t);
+            return false;
+        }
     }
 
     static boolean ensureArmedIfEligible(Context context, Object smtInstance, String reason) {
@@ -431,12 +527,126 @@ final class PanoramicAodHardwareBridge {
         }
     }
 
+    private static int readCurrentScreenBrightness(Context context) {
+        if (context == null) {
+            return -1;
+        }
+        try {
+            return Settings.System.getInt(
+                    context.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, -1);
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
+    private static float readNormalMaxScreenBrightness(ClassLoader loader, int currentScreen) {
+        if (loader != null) {
+            try {
+                Class<?> odmClass = ModernHookBridge.findClass(CLASS_OPLUS_DISPLAY_MANAGER, loader);
+                Method getInstance = findMethodInHierarchy(odmClass, "getInstance");
+                if (getInstance != null) {
+                    Object odm = getInstance.invoke(null);
+                    if (odm != null) {
+                        Method getMax = findMethodInHierarchy(
+                                odm.getClass(), "getNormalMaxDisplayBrightness", int.class);
+                        if (getMax != null) {
+                            Object result = getMax.invoke(odm, Display.DEFAULT_DISPLAY);
+                            if (result instanceof Number) {
+                                float value = ((Number) result).floatValue();
+                                if (value > 0f && !Float.isNaN(value) && !Float.isInfinite(value)) {
+                                    return value;
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return currentScreen > 255 ? 8191.0f : 255.0f;
+    }
+
+    private static int readStaticIntField(ClassLoader loader, String className,
+            String fieldName, int fallback) {
+        if (loader == null) {
+            return fallback;
+        }
+        try {
+            Class<?> clazz = ModernHookBridge.findClass(className, loader);
+            Field field = clazz.getDeclaredField(fieldName);
+            field.setAccessible(true);
+            return field.getInt(null);
+        } catch (Throwable ignored) {
+            return fallback;
+        }
+    }
+
+    private static boolean readCurrentLightControllerDarkEnv(ClassLoader loader, Context context) {
+        if (loader == null || context == null) {
+            return false;
+        }
+        try {
+            Class<?> mgrClass = ModernHookBridge.findClass(CLASS_AOD_SENSOR_MANAGER, loader);
+            Method getInstance = findMethodInHierarchy(mgrClass, "getInstance", Context.class);
+            if (getInstance == null) {
+                return false;
+            }
+            Object mgr = getInstance.invoke(null, context);
+            if (mgr == null) {
+                return false;
+            }
+            Object controller = ModernHookBridge.getObjectField(mgr, "mAodLightController");
+            if (controller == null) {
+                return false;
+            }
+            Field darkField = findFieldInHierarchy(controller.getClass(), "isDarkEnv");
+            return darkField != null && darkField.getBoolean(controller);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static Method findMethodInHierarchy(Class<?> clazz, String name,
+            Class<?>... parameterTypes) {
+        for (Class<?> current = clazz; current != null; current = current.getSuperclass()) {
+            try {
+                Method method = current.getDeclaredMethod(name, parameterTypes);
+                method.setAccessible(true);
+                return method;
+            } catch (NoSuchMethodException ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static Field findFieldInHierarchy(Class<?> clazz, String name) {
+        for (Class<?> current = clazz; current != null; current = current.getSuperclass()) {
+            try {
+                Field field = current.getDeclaredField(name);
+                field.setAccessible(true);
+                return field;
+            } catch (NoSuchFieldException ignored) {
+            }
+        }
+        return null;
+    }
+
     private static Context resolveContext(Object receiver, Context fallback) {
         if (receiver != null) {
             try {
                 Object field = ModernHookBridge.getObjectField(receiver, "mContext");
                 if (field instanceof Context) {
                     return (Context) field;
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                Method getContext = findMethodInHierarchy(receiver.getClass(), "getContext");
+                if (getContext != null) {
+                    Object result = getContext.invoke(receiver);
+                    if (result instanceof Context) {
+                        return (Context) result;
+                    }
                 }
             } catch (Throwable ignored) {
             }
