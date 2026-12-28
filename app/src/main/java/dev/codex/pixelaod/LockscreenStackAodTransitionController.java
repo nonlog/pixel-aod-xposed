@@ -1,7 +1,6 @@
 package dev.codex.pixelaod;
 
 import android.content.Context;
-import android.graphics.Color;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.LayerDrawable;
 import android.os.Handler;
@@ -10,9 +9,7 @@ import android.os.SystemClock;
 import android.view.Choreographer;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.ViewParent;
 import android.view.ViewTreeObserver;
-import android.widget.FrameLayout;
 
 import java.lang.ref.WeakReference;
 import java.util.Map;
@@ -22,27 +19,26 @@ import java.util.WeakHashMap;
  * Coordinates {@code NotificationStackScrollLayout} visibility/alpha across Lockscreen <-> AOD
  * transitions so:
  * <ul>
- *   <li>2002 Lockscreen sleep mounts a full-screen {@code #FF000000} sleep veil inside the LCA
- *       of the notification stack and {@code PixelClockHostView} (above the stack, strictly below
- *       the clock). Cards remain 100% opaque while the veil darkens card text, frosted blur, and
- *       the lockscreen wallpaper uniformly to pure black—matching {@code main v0.1.82} with zero
- *       card transparency fade and zero clock blackout. Once solid black, one hidden frame at
- *       {@code BLUR_RELEASE_DRAW_ALPHA} runs underneath the veil to release
- *       {@code BackgroundBlurDrawable}, then the stack commits {@code AOD_HIDDEN}.</li>
- *   <li>Wake from AOD holds the stack hidden while the backdrop is still black and fades cards
- *       in smoothly once the wallpaper begins brightening.</li>
+ *   <li>2002 Lockscreen sleep matches {@code main v0.1.82}: cards never linger or fade out over
+ *       the darkening wallpaper. On frame 0, the stack drops immediately to
+ *       {@code BLUR_RELEASE_DRAW_ALPHA} (0.008f) with frosted/blur drawables zeroed so
+ *       {@code Card.drawInRow} invokes {@code releaseCardBlur()}, then commits {@code AOD_HIDDEN}
+ *       ({@code INVISIBLE}, {@code alpha=0}) on the very next Choreographer frame (~8ms).</li>
+ *   <li>Wake from AOD holds the stack strictly hidden in {@code WAKE_HOLD} while the display is
+ *       still in DOZE, while UDFPS auth overlay is active ({@code blocksPixelContent()}), or
+ *       while a finger is down on the fingerprint sensor. Only once those gates clear on an
+ *       interactive {@code STATE_ON} display does the stack fade in smoothly after the wallpaper
+ *       head start.</li>
  *   <li>2001 non-lockscreen sleep hides the stack immediately so lockscreen cards never leak
  *       into non-lockscreen AOD entry or steady DOZE.</li>
  * </ul>
  */
 final class LockscreenStackAodTransitionController {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
-    private static final String SLEEP_VEIL_TAG = "LOCKSCREEN_SLEEP_VEIL";
     private static final String NSSL_CLASS_SUFFIX = "NotificationStackScrollLayout";
     private static final int MAX_VIEW_TRAVERSAL_DEPTH = 6;
     private static final int MAX_ROOT_LOOKUP_DEPTH = 14;
-    private static final int MAX_ANCESTOR_DEPTH = 16;
-    private static final int MAX_DRAWABLE_LAYER_DEPTH = 3;
+    private static final long DEFERRED_WAKE_RECHECK_MILLIS = 140L;
 
     private static volatile LockscreenStackAodTransitionPolicy.Mode mode =
             LockscreenStackAodTransitionPolicy.Mode.IDLE;
@@ -51,28 +47,19 @@ final class LockscreenStackAodTransitionController {
     private static long wakeFadeDurationMs =
             LockscreenStackAodTransitionPolicy.WAKE_FADE_DURATION_MILLIS;
     private static float wakeStartMultiplier = LockscreenStackAodTransitionPolicy.WAKE_START_ALPHA;
-    private static float wakeVeilStartAlpha;
     private static float savedBaseAlpha = 1.0f;
     private static float currentMultiplier = 1.0f;
-    private static float sleepVeilAlpha;
     private static float lastAppliedManagedAlpha = Float.NaN;
     private static boolean managedHidden;
     private static int systemWantedVisibility = View.VISIBLE;
     private static boolean sleepAodSettled;
-    private static boolean blurReleaseCommitScheduled;
-    private static boolean sleepVeilMounted;
-    private static boolean sleepVeilHoldActive;
-    private static boolean clockBranchElevated;
-    private static float savedClockBranchTranslationZ;
     private static boolean wakeHeadStartScheduled;
+    private static boolean wakeTransitionReady;
     private static boolean directGoneActive;
     private static volatile boolean applyingInternal;
 
     private static WeakReference<View> trackedStackRef = new WeakReference<>(null);
     private static WeakReference<ViewTreeObserver> attachedVtoRef = new WeakReference<>(null);
-    private static WeakReference<View> sleepVeilRef = new WeakReference<>(null);
-    private static WeakReference<ViewGroup> sleepVeilParentRef = new WeakReference<>(null);
-    private static WeakReference<View> savedClockBranchRef = new WeakReference<>(null);
     private static boolean frameCallbackPosted;
 
     private static final Map<Drawable, Integer> SCALED_FROSTED_DRAWABLES = new WeakHashMap<>();
@@ -84,18 +71,6 @@ final class LockscreenStackAodTransitionController {
 
     private static final Choreographer.FrameCallback FRAME_CALLBACK =
             frameTimeNanos -> onAnimationFrame();
-
-    private static final class LcaBranches {
-        final ViewGroup lca;
-        final View stackBranch;
-        final View clockBranch;
-
-        LcaBranches(ViewGroup lca, View stackBranch, View clockBranch) {
-            this.lca = lca;
-            this.stackBranch = stackBranch;
-            this.clockBranch = clockBranch;
-        }
-    }
 
     private LockscreenStackAodTransitionController() {
     }
@@ -137,13 +112,14 @@ final class LockscreenStackAodTransitionController {
                 return;
             }
             ensurePreDrawHook(target);
-            if (fromLockscreen
-                    && mode == LockscreenStackAodTransitionPolicy.Mode.SLEEP_FADING) {
+            if (mode == LockscreenStackAodTransitionPolicy.Mode.SLEEP_BLUR_RELEASE) {
+                if (!fromLockscreen) {
+                    commitAodHiddenInternal(target, "non-lockscreen-upgrade:" + reason);
+                }
                 return;
             }
             if (!fromLockscreen
                     && mode == LockscreenStackAodTransitionPolicy.Mode.AOD_HIDDEN) {
-                releaseSleepVeil("non-lockscreen-already-hidden");
                 enforceHiddenIfNeeded(target);
                 return;
             }
@@ -152,8 +128,7 @@ final class LockscreenStackAodTransitionController {
             final int gen = generation;
             directGoneActive = false;
             wakeHeadStartScheduled = false;
-            blurReleaseCommitScheduled = false;
-            sleepVeilHoldActive = false;
+            wakeTransitionReady = false;
             sleepAodSettled = !fromLockscreen;
 
             boolean visibleAndShown = target != null
@@ -169,37 +144,13 @@ final class LockscreenStackAodTransitionController {
                         : 1.0f;
             }
 
-            if (LockscreenStackAodTransitionPolicy.shouldStartSleepFade(
+            if (LockscreenStackAodTransitionPolicy.shouldRunBlurReleaseFrameOnSleep(
                     true, true, fromLockscreen, visibleAndShown)) {
-                mode = LockscreenStackAodTransitionPolicy.Mode.SLEEP_FADING;
-                phaseStartUptimeMs = SystemClock.uptimeMillis();
-                sleepVeilAlpha = 0.0f;
-                sleepVeilMounted = mountSleepVeilForStack(target);
-                currentMultiplier = LockscreenStackAodTransitionPolicy.computeSleepStackMultiplier(
-                        0L, sleepVeilMounted);
-                if (sleepVeilMounted) {
-                    applySleepVeilAlpha(0.0f, true);
-                    applyManagedAlpha(target, savedBaseAlpha);
-                }
-                scheduleFrameLoop();
-                PixelAodLog.i("started lockscreen notification stack sleep veil"
-                        + " veilMounted=" + sleepVeilMounted
-                        + " baseAlpha=" + savedBaseAlpha
-                        + " reason=" + reason);
-                // Safety commit if Choreographer stalls after display turn-off.
-                MAIN.postDelayed(() -> {
-                    if (gen == generation
-                            && mode == LockscreenStackAodTransitionPolicy.Mode.SLEEP_FADING) {
-                        commitAodHiddenInternal(
-                                resolveStackWithFallback(target),
-                                "sleep-veil-safety-commit",
-                                sleepVeilMounted);
-                    }
-                }, LockscreenStackAodTransitionPolicy.SLEEP_VEIL_DURATION_MILLIS + 120L);
+                beginBlurReleaseSleepInternal(target, gen, reason);
                 return;
             }
 
-            commitAodHiddenInternal(target, "immediate-sleep-hide:" + reason, false);
+            commitAodHiddenInternal(target, "immediate-sleep-hide:" + reason);
         });
     }
 
@@ -216,9 +167,9 @@ final class LockscreenStackAodTransitionController {
             }
             ensurePreDrawHook(target);
             sleepAodSettled = true;
-            if (mode == LockscreenStackAodTransitionPolicy.Mode.SLEEP_FADING) {
+            if (mode == LockscreenStackAodTransitionPolicy.Mode.SLEEP_BLUR_RELEASE) {
                 if (!isLockscreenProcess2002) {
-                    commitAodHiddenInternal(target, "non-2002-override:" + reason, false);
+                    commitAodHiddenInternal(target, "non-2002-override:" + reason);
                 }
                 return;
             }
@@ -235,7 +186,7 @@ final class LockscreenStackAodTransitionController {
                 sleepAodSettled = true;
                 return;
             }
-            commitAodHiddenInternal(target, reason, false);
+            commitAodHiddenInternal(target, reason);
         });
     }
 
@@ -243,7 +194,7 @@ final class LockscreenStackAodTransitionController {
         runOnMain(() -> {
             View target = resolveStackWithFallback(stack);
             sleepAodSettled = true;
-            if (mode == LockscreenStackAodTransitionPolicy.Mode.SLEEP_FADING) {
+            if (mode == LockscreenStackAodTransitionPolicy.Mode.SLEEP_BLUR_RELEASE) {
                 return;
             }
             if (mode == LockscreenStackAodTransitionPolicy.Mode.AOD_HIDDEN) {
@@ -253,7 +204,7 @@ final class LockscreenStackAodTransitionController {
             Context ctx = resolveContext(null, target);
             if (isCustomAodEnabled(ctx)
                     && (ctx == null || !PixelAodClockView.isDeviceInteractive(ctx))) {
-                commitAodHiddenInternal(target, "dream-start:" + reason, false);
+                commitAodHiddenInternal(target, "dream-start:" + reason);
             }
         });
     }
@@ -266,39 +217,15 @@ final class LockscreenStackAodTransitionController {
             if (ctx != null && PixelAodClockView.isDeviceInteractive(ctx)) {
                 return;
             }
-            boolean panelInLowPowerDoze = reason != null
-                    && reason.startsWith("AODDisplayUtil#onScreenStateChanged(");
-            if (mode == LockscreenStackAodTransitionPolicy.Mode.SLEEP_FADING) {
-                if (target != null && target.getVisibility() == View.VISIBLE
-                        && currentMultiplier
-                                > LockscreenStackAodTransitionPolicy.BLUR_RELEASE_DRAW_ALPHA) {
-                    if (sleepVeilMounted) {
-                        sleepVeilAlpha = 1.0f;
-                        applySleepVeilAlpha(1.0f, true);
-                    }
-                    currentMultiplier = LockscreenStackAodTransitionPolicy.BLUR_RELEASE_DRAW_ALPHA;
-                    applyCurrentFadeFrame(target);
-                    final int gen = generation;
-                    MAIN.post(() -> {
-                        if (gen == generation
-                                && mode == LockscreenStackAodTransitionPolicy.Mode.SLEEP_FADING) {
-                            commitAodHiddenInternal(
-                                    resolveStackWithFallback(target),
-                                    "steady-doze:" + reason,
-                                    sleepVeilMounted && !panelInLowPowerDoze);
-                        }
-                    });
-                    return;
-                }
-                commitAodHiddenInternal(
-                        target,
-                        "steady-doze:" + reason,
-                        sleepVeilMounted && !panelInLowPowerDoze);
+            if (mode == LockscreenStackAodTransitionPolicy.Mode.SLEEP_BLUR_RELEASE) {
+                commitAodHiddenInternal(target, "steady-doze:" + reason);
             } else if (mode == LockscreenStackAodTransitionPolicy.Mode.AOD_HIDDEN) {
-                if (panelInLowPowerDoze && (sleepVeilHoldActive || sleepVeilMounted)) {
-                    releaseSleepVeil("panel-doze:" + reason);
-                }
                 enforceHiddenIfNeeded(target);
+            } else if (mode == LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD
+                    && !PixelAodHook.isBiometricAuthUiActive()
+                    && !PixelAodHook.isWorkshopFpTouchDown()
+                    && !PixelAodHook.isPrimaryDisplayStateOn(ctx)) {
+                commitAodHiddenInternal(target, "wake-hold-returned-doze:" + reason);
             }
         });
     }
@@ -308,95 +235,79 @@ final class LockscreenStackAodTransitionController {
             View target = resolveStackWithFallback(stack);
             ensurePreDrawHook(target);
             if (mode == LockscreenStackAodTransitionPolicy.Mode.IDLE) {
-                if (sleepVeilMounted || clockBranchElevated) {
-                    releaseSleepVeil("idle-wake-cleanup:" + reason);
-                }
                 return;
             }
             if (mode == LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD
-                    || mode == LockscreenStackAodTransitionPolicy.Mode.WAKE_FADING
-                    || mode == LockscreenStackAodTransitionPolicy.Mode.WAKE_VEIL_REVERSING) {
+                    || mode == LockscreenStackAodTransitionPolicy.Mode.WAKE_FADING) {
                 return;
             }
             boolean aodSettled = sleepAodSettled
                     || PixelAodClockView.isAodActive()
                     || PixelStandaloneAodHostController.isEarlyEntryActive();
-            boolean veilWasActive = sleepVeilMounted;
-            float veilAlphaSnapshot = sleepVeilAlpha;
-            float stackMultiplierSnapshot = currentMultiplier;
             cancelFrameLoop();
             generation++;
             final int gen = generation;
             wakeHeadStartScheduled = false;
-            blurReleaseCommitScheduled = false;
-            sleepVeilHoldActive = false;
+            wakeTransitionReady = false;
             savedBaseAlpha = 1.0f;
 
             if (!LockscreenStackAodTransitionPolicy.shouldHoldOnWakeStart(mode, aodSettled)) {
-                if (veilWasActive
-                        && veilAlphaSnapshot > 0.01f
-                        && stackMultiplierSnapshot
-                                > LockscreenStackAodTransitionPolicy.BLUR_RELEASE_DRAW_ALPHA) {
-                    mode = LockscreenStackAodTransitionPolicy.Mode.WAKE_VEIL_REVERSING;
-                    phaseStartUptimeMs = SystemClock.uptimeMillis();
-                    wakeVeilStartAlpha = LockscreenStackAodTransitionPolicy.clamp01(
-                            veilAlphaSnapshot);
-                    currentMultiplier = 1.0f;
-                    if (target != null) {
-                        applyManagedAlpha(target, savedBaseAlpha);
-                    }
-                    scheduleFrameLoop();
-                    PixelAodLog.i("reversing lockscreen sleep veil on rapid wake"
-                            + " startVeilAlpha=" + wakeVeilStartAlpha
-                            + " reason=" + reason);
-                    MAIN.postDelayed(() -> {
-                        if (gen == generation
-                                && mode == LockscreenStackAodTransitionPolicy
-                                        .Mode.WAKE_VEIL_REVERSING) {
-                            restoreToIdleInternal(
-                                    resolveStackWithFallback(target),
-                                    "wake-veil-reverse-safety");
-                        }
-                    }, LockscreenStackAodTransitionPolicy.WAKE_RAPID_REVERSE_DURATION_MILLIS + 120L);
-                    return;
-                }
-                releaseSleepVeil("rapid-sleep-abort:" + reason);
                 beginWakeFadeInternal(
                         target,
-                        stackMultiplierSnapshot,
+                        LockscreenStackAodTransitionPolicy.WAKE_START_ALPHA,
                         LockscreenStackAodTransitionPolicy.WAKE_RAPID_REVERSE_DURATION_MILLIS,
                         "rapid-sleep-abort:" + reason);
                 return;
             }
 
-            releaseSleepVeil("wake-hold:" + reason);
             mode = LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD;
             phaseStartUptimeMs = SystemClock.uptimeMillis();
             currentMultiplier = 0.0f;
             enforceHiddenIfNeeded(target);
             PixelAodLog.i("holding lockscreen notification stack for wallpaper wake"
+                    + " authUi=" + PixelAodHook.isBiometricAuthUiActive()
+                    + " fpTouch=" + PixelAodHook.isWorkshopFpTouchDown()
                     + " reason=" + reason);
 
-            MAIN.postDelayed(() -> {
-                if (gen != generation
-                        || mode != LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD
-                        || directGoneActive) {
-                    return;
-                }
+            MAIN.postDelayed(() -> onWakeHoldMaxWaitTick(gen, target),
+                    LockscreenStackAodTransitionPolicy.WAKE_HOLD_MAX_WAIT_MILLIS);
+            MAIN.postDelayed(() -> onWakeSafetyRestoreTick(gen, target),
+                    LockscreenStackAodTransitionPolicy.WAKE_SAFETY_RESTORE_MILLIS);
+        });
+    }
+
+    static void onWakeGateStateChanged(Context context, View stack, String reason) {
+        runOnMain(() -> {
+            if (mode != LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD || directGoneActive) {
+                return;
+            }
+            View target = resolveStackWithFallback(stack);
+            Context ctx = resolveContext(context, target);
+            boolean authUiActive = PixelAodHook.isBiometricAuthUiActive();
+            boolean fpTouchDown = PixelAodHook.isWorkshopFpTouchDown();
+            boolean displayOn = PixelAodHook.isPrimaryDisplayStateOn(ctx);
+            boolean interactive = ctx == null || PixelAodClockView.isDeviceInteractive(ctx);
+            if (!LockscreenStackAodTransitionPolicy.canRevealWakeFromHold(
+                    mode, directGoneActive, authUiActive, fpTouchDown, displayOn, interactive)) {
+                enforceHiddenIfNeeded(target);
+                return;
+            }
+            if (PixelAodClockView.isAodActive() && !wakeTransitionReady) {
+                enforceHiddenIfNeeded(target);
+                return;
+            }
+            long waitedMs = Math.max(0L, SystemClock.uptimeMillis() - phaseStartUptimeMs);
+            if (wakeTransitionReady
+                    && waitedMs >= LockscreenStackAodTransitionPolicy
+                            .WAKE_WALLPAPER_HEAD_START_MILLIS) {
                 beginWakeFadeInternal(
-                        resolveStackWithFallback(target),
+                        target,
                         LockscreenStackAodTransitionPolicy.WAKE_START_ALPHA,
                         LockscreenStackAodTransitionPolicy.WAKE_FADE_DURATION_MILLIS,
-                        "wake-hold-max-wait");
-            }, LockscreenStackAodTransitionPolicy.WAKE_HOLD_MAX_WAIT_MILLIS);
-
-            MAIN.postDelayed(() -> {
-                if (gen == generation
-                        && mode != LockscreenStackAodTransitionPolicy.Mode.IDLE) {
-                    restoreToIdleInternal(
-                            resolveStackWithFallback(target), "wake-safety-restore");
-                }
-            }, LockscreenStackAodTransitionPolicy.WAKE_SAFETY_RESTORE_MILLIS);
+                        "wake-gate-released:" + reason);
+            } else {
+                scheduleWakeRevealAfterHeadStart(target, "wake-gate-released:" + reason);
+            }
         });
     }
 
@@ -404,14 +315,10 @@ final class LockscreenStackAodTransitionController {
         runOnMain(() -> {
             View target = resolveStackWithFallback(stack);
             if (mode == LockscreenStackAodTransitionPolicy.Mode.IDLE) {
-                if (sleepVeilMounted || clockBranchElevated) {
-                    releaseSleepVeil("dream-stop-idle-cleanup:" + reason);
-                }
                 return;
             }
             if (directGone || directGoneActive) {
                 directGoneActive = true;
-                releaseSleepVeil("direct-gone:" + reason);
                 final int gen = generation;
                 MAIN.postDelayed(() -> {
                     if (gen == generation && mode != LockscreenStackAodTransitionPolicy.Mode.IDLE) {
@@ -423,7 +330,6 @@ final class LockscreenStackAodTransitionController {
                 return;
             }
             if (mode == LockscreenStackAodTransitionPolicy.Mode.AOD_HIDDEN) {
-                // Guard against spurious non-interactive DreamService stops while staying in AOD.
                 Context ctx = resolveContext(null, target);
                 boolean interactiveOrWaking = ctx == null
                         || PixelAodClockView.isDeviceInteractive(ctx)
@@ -437,6 +343,7 @@ final class LockscreenStackAodTransitionController {
                 onStartedWakingUp(ctx, target, "dream-stop-wake:" + reason);
             }
             if (mode == LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD) {
+                wakeTransitionReady = true;
                 scheduleWakeRevealAfterHeadStart(target, "dream-stop:" + reason);
             }
         });
@@ -449,11 +356,13 @@ final class LockscreenStackAodTransitionController {
                 return;
             }
             if (mode == LockscreenStackAodTransitionPolicy.Mode.AOD_HIDDEN
-                    || mode == LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD) {
+                    || mode == LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD
+                    || mode == LockscreenStackAodTransitionPolicy.Mode.SLEEP_BLUR_RELEASE) {
                 directGoneActive = true;
-                releaseSleepVeil("keyguard-going-away:" + reason);
+                wakeHeadStartScheduled = false;
                 final int gen = generation;
                 final View target = resolveStackWithFallback(stack);
+                enforceHiddenIfNeeded(target);
                 MAIN.postDelayed(() -> {
                     if (gen == generation && mode != LockscreenStackAodTransitionPolicy.Mode.IDLE) {
                         restoreToIdleInternal(
@@ -474,38 +383,55 @@ final class LockscreenStackAodTransitionController {
             NativeDozeTransitionProgressAdapter.Snapshot progressSnapshot) {
         runOnMain(() -> {
             View target = resolveStackWithFallback(stack);
+            Context ctx = resolveContext(null, target);
             if (toName != null && "GONE".equalsIgnoreCase(toName.trim())) {
                 if ("FINISHED".equalsIgnoreCase(phaseName)) {
-                    if (mode != LockscreenStackAodTransitionPolicy.Mode.IDLE
-                            || sleepVeilMounted || clockBranchElevated) {
+                    if (mode != LockscreenStackAodTransitionPolicy.Mode.IDLE) {
                         restoreToIdleInternal(target, "keyguard-transition-gone-finished");
                     }
                     return;
                 }
                 if (mode == LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD) {
                     directGoneActive = true;
+                    enforceHiddenIfNeeded(target);
                     return;
                 }
             }
             if (progressSnapshot == null || !progressSnapshot.reliable) {
                 return;
             }
-            // Note: Do not clamp SLEEP_FADING by ENTERING_AMBIENT ambientFraction; on ColorOS 17,
-            // KeyguardTransitionRepository emits LOCKSCREEN -> DOZING FINISHED in ~88ms while the
-            // visual lockscreen wallpaper scrim is still at ~95% brightness.
+            if (progressSnapshot.direction
+                    == NativeDozeTransitionProgressAdapter.Direction.LEAVING_AMBIENT
+                    && ("FINISHED".equalsIgnoreCase(phaseName)
+                            || "STARTED".equalsIgnoreCase(phaseName)
+                            || "RUNNING".equalsIgnoreCase(phaseName))) {
+                wakeTransitionReady = true;
+            }
+            boolean authUiActive = PixelAodHook.isBiometricAuthUiActive();
+            boolean fpTouchDown = PixelAodHook.isWorkshopFpTouchDown();
+            boolean displayOn = PixelAodHook.isPrimaryDisplayStateOn(ctx);
             if (mode == LockscreenStackAodTransitionPolicy.Mode.AOD_HIDDEN
                     && progressSnapshot.direction
                             == NativeDozeTransitionProgressAdapter.Direction.LEAVING_AMBIENT
                     && ("STARTED".equalsIgnoreCase(phaseName)
                             || "RUNNING".equalsIgnoreCase(phaseName))) {
-                onStartedWakingUp(null, target, "leaving-ambient:" + fromName);
+                onStartedWakingUp(ctx, target, "leaving-ambient:" + fromName);
+                wakeTransitionReady = true;
             }
             if (LockscreenStackAodTransitionPolicy.shouldTriggerWakeRevealFromTransition(
                     mode,
                     directGoneActive,
                     progressSnapshot.direction,
                     transitionValue,
-                    phaseName)) {
+                    phaseName,
+                    authUiActive,
+                    fpTouchDown,
+                    displayOn)) {
+                boolean interactive = ctx == null || PixelAodClockView.isDeviceInteractive(ctx);
+                if (!interactive) {
+                    enforceHiddenIfNeeded(target);
+                    return;
+                }
                 beginWakeFadeInternal(
                         target,
                         LockscreenStackAodTransitionPolicy.WAKE_START_ALPHA,
@@ -514,8 +440,27 @@ final class LockscreenStackAodTransitionController {
                 return;
             }
             if (LockscreenStackAodTransitionPolicy.shouldScheduleHeadStartFromTransitionStart(
-                    mode, directGoneActive, progressSnapshot.direction, phaseName)) {
+                    mode,
+                    directGoneActive,
+                    progressSnapshot.direction,
+                    phaseName,
+                    authUiActive,
+                    fpTouchDown,
+                    displayOn)) {
                 scheduleWakeRevealAfterHeadStart(target, "leaving-ambient-started:" + fromName);
+                return;
+            }
+            if (mode == LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD
+                    && progressSnapshot.direction
+                            == NativeDozeTransitionProgressAdapter.Direction.LEAVING_AMBIENT
+                    && LockscreenStackAodTransitionPolicy.shouldDeferWakeReveal(
+                            authUiActive, fpTouchDown, displayOn)) {
+                enforceHiddenIfNeeded(target);
+                PixelAodLog.i("deferred lockscreen notification stack wake reveal"
+                        + " authUi=" + authUiActive
+                        + " fpTouch=" + fpTouchDown
+                        + " displayOn=" + displayOn
+                        + " phase=" + phaseName);
             }
         });
     }
@@ -526,18 +471,98 @@ final class LockscreenStackAodTransitionController {
             Context ctx = resolveContext(context, target);
             if ((mode != LockscreenStackAodTransitionPolicy.Mode.IDLE
                     && mode != LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD
-                    && mode != LockscreenStackAodTransitionPolicy.Mode.WAKE_FADING
-                    && mode != LockscreenStackAodTransitionPolicy.Mode.WAKE_VEIL_REVERSING)
+                    && mode != LockscreenStackAodTransitionPolicy.Mode.WAKE_FADING)
                     && ctx != null
-                    && PixelAodClockView.isDeviceInteractive(ctx)) {
+                    && PixelAodClockView.isDeviceInteractive(ctx)
+                    && !PixelAodHook.isBiometricAuthUiActive()
+                    && !PixelAodHook.isWorkshopFpTouchDown()
+                    && PixelAodHook.isPrimaryDisplayStateOn(ctx)) {
                 restoreToIdleInternal(target, reason);
-            } else if (mode == LockscreenStackAodTransitionPolicy.Mode.IDLE
-                    && (sleepVeilMounted || clockBranchElevated)
-                    && ctx != null
-                    && PixelAodClockView.isDeviceInteractive(ctx)) {
-                releaseSleepVeil("force-restore-idle:" + reason);
             }
         });
+    }
+
+    private static void beginBlurReleaseSleepInternal(View target, int gen, String reason) {
+        mode = LockscreenStackAodTransitionPolicy.Mode.SLEEP_BLUR_RELEASE;
+        currentMultiplier = LockscreenStackAodTransitionPolicy.BLUR_RELEASE_DRAW_ALPHA;
+        float desired = LockscreenStackAodTransitionPolicy.clamp01(
+                savedBaseAlpha * currentMultiplier);
+        if (target != null) {
+            scaleTrackedFrostedDrawables(target, 0.0f);
+            applyManagedAlpha(target, desired);
+            invalidateStackBlurChildren(target);
+        }
+        PixelAodLog.i("started 1-frame lockscreen notification stack blur-release sleep"
+                + " alpha=" + desired
+                + " reason=" + reason);
+        Choreographer.getInstance().postFrameCallback(frameTimeNanos -> MAIN.post(() -> {
+            if (gen == generation
+                    && mode == LockscreenStackAodTransitionPolicy.Mode.SLEEP_BLUR_RELEASE) {
+                commitAodHiddenInternal(
+                        resolveStackWithFallback(target),
+                        "blur-release-frame-complete:" + reason);
+            }
+        }));
+        MAIN.postDelayed(() -> {
+            if (gen == generation
+                    && mode == LockscreenStackAodTransitionPolicy.Mode.SLEEP_BLUR_RELEASE) {
+                commitAodHiddenInternal(
+                        resolveStackWithFallback(target),
+                        "blur-release-safety:" + reason);
+            }
+        }, LockscreenStackAodTransitionPolicy.SLEEP_BLUR_RELEASE_SAFETY_MILLIS);
+    }
+
+    private static void onWakeHoldMaxWaitTick(int gen, View targetRef) {
+        if (gen != generation
+                || mode != LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD
+                || directGoneActive) {
+            return;
+        }
+        View target = resolveStackWithFallback(targetRef);
+        Context ctx = resolveContext(null, target);
+        boolean authUiActive = PixelAodHook.isBiometricAuthUiActive();
+        boolean fpTouchDown = PixelAodHook.isWorkshopFpTouchDown();
+        boolean displayOn = PixelAodHook.isPrimaryDisplayStateOn(ctx);
+        boolean interactive = ctx == null || PixelAodClockView.isDeviceInteractive(ctx);
+        if (LockscreenStackAodTransitionPolicy.shouldDeferWakeReveal(
+                authUiActive, fpTouchDown, displayOn) || !interactive) {
+            enforceHiddenIfNeeded(target);
+            if (!authUiActive && !fpTouchDown && !interactive) {
+                commitAodHiddenInternal(target, "wake-hold-max-wait-not-interactive");
+            }
+            return;
+        }
+        beginWakeFadeInternal(
+                target,
+                LockscreenStackAodTransitionPolicy.WAKE_START_ALPHA,
+                LockscreenStackAodTransitionPolicy.WAKE_FADE_DURATION_MILLIS,
+                "wake-hold-max-wait");
+    }
+
+    private static void onWakeSafetyRestoreTick(int gen, View targetRef) {
+        if (gen != generation || mode == LockscreenStackAodTransitionPolicy.Mode.IDLE) {
+            return;
+        }
+        View target = resolveStackWithFallback(targetRef);
+        Context ctx = resolveContext(null, target);
+        boolean authUiActive = PixelAodHook.isBiometricAuthUiActive();
+        boolean fpTouchDown = PixelAodHook.isWorkshopFpTouchDown();
+        boolean displayOn = PixelAodHook.isPrimaryDisplayStateOn(ctx);
+        boolean interactive = ctx == null || PixelAodClockView.isDeviceInteractive(ctx);
+        if (LockscreenStackAodTransitionPolicy.shouldRestoreIdleOnWakeSafetyTimeout(
+                directGoneActive, authUiActive, fpTouchDown, displayOn, interactive)) {
+            restoreToIdleInternal(target, "wake-safety-restore");
+            return;
+        }
+        if (LockscreenStackAodTransitionPolicy.shouldRehideToAodOnWakeSafetyTimeout(
+                directGoneActive, authUiActive, fpTouchDown, displayOn, interactive)) {
+            commitAodHiddenInternal(target, "wake-safety-rehide-aod");
+            return;
+        }
+        enforceHiddenIfNeeded(target);
+        MAIN.postDelayed(() -> onWakeSafetyRestoreTick(gen, target),
+                DEFERRED_WAKE_RECHECK_MILLIS);
     }
 
     private static void scheduleWakeRevealAfterHeadStart(View stack, String reason) {
@@ -545,17 +570,38 @@ final class LockscreenStackAodTransitionController {
                 || mode != LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD) {
             return;
         }
+        View resolved = resolveStackWithFallback(stack);
+        Context ctx = resolveContext(null, resolved);
+        if (LockscreenStackAodTransitionPolicy.shouldDeferWakeReveal(
+                PixelAodHook.isBiometricAuthUiActive(),
+                PixelAodHook.isWorkshopFpTouchDown(),
+                PixelAodHook.isPrimaryDisplayStateOn(ctx))) {
+            enforceHiddenIfNeeded(resolved);
+            return;
+        }
         wakeHeadStartScheduled = true;
         final int gen = generation;
-        final View target = resolveStackWithFallback(stack);
         MAIN.postDelayed(() -> {
             if (gen != generation
                     || mode != LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD
                     || directGoneActive) {
                 return;
             }
+            wakeHeadStartScheduled = false;
+            View target = resolveStackWithFallback(resolved);
+            Context targetCtx = resolveContext(null, target);
+            boolean authUiActive = PixelAodHook.isBiometricAuthUiActive();
+            boolean fpTouchDown = PixelAodHook.isWorkshopFpTouchDown();
+            boolean displayOn = PixelAodHook.isPrimaryDisplayStateOn(targetCtx);
+            boolean interactive = targetCtx == null
+                    || PixelAodClockView.isDeviceInteractive(targetCtx);
+            if (!LockscreenStackAodTransitionPolicy.canRevealWakeFromHold(
+                    mode, directGoneActive, authUiActive, fpTouchDown, displayOn, interactive)) {
+                enforceHiddenIfNeeded(target);
+                return;
+            }
             beginWakeFadeInternal(
-                    resolveStackWithFallback(target),
+                    target,
                     LockscreenStackAodTransitionPolicy.WAKE_START_ALPHA,
                     LockscreenStackAodTransitionPolicy.WAKE_FADE_DURATION_MILLIS,
                     "wallpaper-head-start:" + reason);
@@ -567,7 +613,6 @@ final class LockscreenStackAodTransitionController {
             float startMultiplier,
             long durationMillis,
             String reason) {
-        releaseSleepVeil("begin-wake-fade:" + reason);
         View target = resolveStackWithFallback(stack);
         ensurePreDrawHook(target);
         cancelFrameLoop();
@@ -601,67 +646,10 @@ final class LockscreenStackAodTransitionController {
         long now = SystemClock.uptimeMillis();
         long elapsed = Math.max(0L, now - phaseStartUptimeMs);
 
-        if (mode == LockscreenStackAodTransitionPolicy.Mode.WAKE_VEIL_REVERSING) {
-            sleepVeilAlpha = LockscreenStackAodTransitionPolicy.computeWakeVeilReverseAlpha(
-                    wakeVeilStartAlpha,
-                    elapsed,
-                    LockscreenStackAodTransitionPolicy.WAKE_RAPID_REVERSE_DURATION_MILLIS);
-            applySleepVeilAlpha(sleepVeilAlpha, sleepVeilAlpha > 0.001f);
-            if (elapsed >= LockscreenStackAodTransitionPolicy.WAKE_RAPID_REVERSE_DURATION_MILLIS
-                    || sleepVeilAlpha <= 0.001f) {
-                restoreToIdleInternal(stack, "wake-veil-reverse-complete");
-                return;
-            }
-            scheduleFrameLoop();
-            return;
-        }
-
         if (stack == null) {
             if (mode == LockscreenStackAodTransitionPolicy.Mode.WAKE_FADING) {
                 restoreToIdleInternal(null, "missing-stack-during-wake");
             }
-            return;
-        }
-
-        if (mode == LockscreenStackAodTransitionPolicy.Mode.SLEEP_FADING) {
-            if (sleepVeilMounted) {
-                sleepVeilAlpha = LockscreenStackAodTransitionPolicy.computeSleepVeilAlpha(elapsed);
-                applySleepVeilAlpha(sleepVeilAlpha, true);
-            }
-            currentMultiplier = LockscreenStackAodTransitionPolicy.computeSleepStackMultiplier(
-                    elapsed, sleepVeilMounted);
-            if (sleepVeilMounted
-                    && currentMultiplier
-                            > LockscreenStackAodTransitionPolicy.BLUR_RELEASE_DRAW_ALPHA) {
-                // Keep notification cards 100% opaque under the black veil until solid black.
-                float desired = LockscreenStackAodTransitionPolicy.clamp01(savedBaseAlpha);
-                if (Math.abs(stack.getAlpha() - desired) > 0.003f) {
-                    applyManagedAlpha(stack, desired);
-                }
-            } else {
-                applyCurrentFadeFrame(stack);
-            }
-            if (LockscreenStackAodTransitionPolicy.hasSleepFadeReachedBlurRelease(elapsed)) {
-                if (!blurReleaseCommitScheduled) {
-                    blurReleaseCommitScheduled = true;
-                    final int gen = generation;
-                    final boolean holdVeil = sleepVeilMounted;
-                    // Wait one post-draw frame after the 0.008f blur-release frame so
-                    // Card.drawInRow / CardBlurCompositeDrawable#draw executes disableBlur()
-                    // underneath the opaque black veil before switching to INVISIBLE.
-                    Choreographer.getInstance().postFrameCallback(frameTimeNanos -> {
-                        if (gen == generation
-                                && mode == LockscreenStackAodTransitionPolicy.Mode.SLEEP_FADING) {
-                            commitAodHiddenInternal(
-                                    resolveStackWithFallback(stack),
-                                    holdVeil ? "sleep-veil-complete" : "sleep-fade-complete",
-                                    holdVeil);
-                        }
-                    });
-                }
-                return;
-            }
-            scheduleFrameLoop();
             return;
         }
 
@@ -690,25 +678,26 @@ final class LockscreenStackAodTransitionController {
             enforceHiddenIfNeeded(stack);
             return;
         }
-        if (mode == LockscreenStackAodTransitionPolicy.Mode.SLEEP_FADING
-                || mode == LockscreenStackAodTransitionPolicy.Mode.WAKE_FADING) {
+        if (mode == LockscreenStackAodTransitionPolicy.Mode.SLEEP_BLUR_RELEASE) {
+            float desired = LockscreenStackAodTransitionPolicy.clamp01(
+                    savedBaseAlpha * LockscreenStackAodTransitionPolicy.BLUR_RELEASE_DRAW_ALPHA);
+            if (Math.abs(stack.getAlpha() - desired) > 0.002f) {
+                applyManagedAlpha(stack, desired);
+            }
+            return;
+        }
+        if (mode == LockscreenStackAodTransitionPolicy.Mode.WAKE_FADING) {
             float liveAlpha = stack.getAlpha();
             if (!Float.isNaN(lastAppliedManagedAlpha)
-                    && Math.abs(liveAlpha - lastAppliedManagedAlpha) > 0.005f) {
-                if (mode == LockscreenStackAodTransitionPolicy.Mode.WAKE_FADING
-                        && LockscreenStackAodTransitionPolicy.isFinite(liveAlpha)) {
-                    savedBaseAlpha = LockscreenStackAodTransitionPolicy.clamp01(liveAlpha);
-                }
+                    && Math.abs(liveAlpha - lastAppliedManagedAlpha) > 0.005f
+                    && LockscreenStackAodTransitionPolicy.isFinite(liveAlpha)) {
+                savedBaseAlpha = LockscreenStackAodTransitionPolicy.clamp01(liveAlpha);
             }
             float desired = LockscreenStackAodTransitionPolicy.clamp01(
                     savedBaseAlpha * currentMultiplier);
             if (Math.abs(liveAlpha - desired) > 0.003f) {
                 applyManagedAlpha(stack, desired);
-                if (!sleepVeilMounted
-                        || currentMultiplier
-                                <= LockscreenStackAodTransitionPolicy.BLUR_RELEASE_DRAW_ALPHA) {
-                    invalidateStackBlurChildren(stack);
-                }
+                invalidateStackBlurChildren(stack);
             }
         }
     }
@@ -724,10 +713,11 @@ final class LockscreenStackAodTransitionController {
         invalidateStackBlurChildren(stack);
     }
 
-    private static void commitAodHiddenInternal(View stack, String reason, boolean holdVeil) {
+    private static void commitAodHiddenInternal(View stack, String reason) {
         cancelFrameLoop();
-        blurReleaseCommitScheduled = false;
         mode = LockscreenStackAodTransitionPolicy.Mode.AOD_HIDDEN;
+        wakeHeadStartScheduled = false;
+        wakeTransitionReady = false;
         currentMultiplier = 0.0f;
         View target = resolveStackWithFallback(stack);
         if (target != null) {
@@ -744,24 +734,7 @@ final class LockscreenStackAodTransitionController {
         } else {
             managedHidden = true;
         }
-        boolean holding = holdVeil && sleepVeilMounted;
-        if (holding) {
-            sleepVeilAlpha = 1.0f;
-            applySleepVeilAlpha(1.0f, true);
-            sleepVeilHoldActive = true;
-            final int gen = generation;
-            MAIN.postDelayed(() -> {
-                if (gen == generation
-                        && mode == LockscreenStackAodTransitionPolicy.Mode.AOD_HIDDEN
-                        && sleepVeilHoldActive) {
-                    releaseSleepVeil("post-opaque-hold-complete");
-                }
-            }, LockscreenStackAodTransitionPolicy.SLEEP_VEIL_POST_OPAQUE_HOLD_MILLIS);
-        } else {
-            releaseSleepVeil("commit-aod-hidden:" + reason);
-        }
         PixelAodLog.i("committed lockscreen notification stack AOD_HIDDEN"
-                + " holdVeil=" + holding
                 + " hasStack=" + (target != null)
                 + " reason=" + reason);
     }
@@ -784,7 +757,7 @@ final class LockscreenStackAodTransitionController {
         cancelFrameLoop();
         mode = LockscreenStackAodTransitionPolicy.Mode.IDLE;
         wakeHeadStartScheduled = false;
-        blurReleaseCommitScheduled = false;
+        wakeTransitionReady = false;
         directGoneActive = false;
         sleepAodSettled = false;
         currentMultiplier = 1.0f;
@@ -792,7 +765,6 @@ final class LockscreenStackAodTransitionController {
         savedBaseAlpha = 1.0f;
         lastAppliedManagedAlpha = Float.NaN;
 
-        releaseSleepVeil("restore-idle:" + reason);
         restoreAllTrackedFrostedDrawables();
         View target = resolveStackWithFallback(stack);
         if (target != null) {
@@ -808,180 +780,6 @@ final class LockscreenStackAodTransitionController {
                     + " reason=" + reason);
         }
         managedHidden = false;
-    }
-
-    private static boolean mountSleepVeilForStack(View stack) {
-        if (stack == null) {
-            return false;
-        }
-        View clockHost = PixelClockPluginHostController.findActivePrimaryHostView();
-        if (clockHost == null) {
-            return false;
-        }
-        LcaBranches branches = resolveLcaBranches(stack, clockHost);
-        if (branches == null || branches.lca == null
-                || branches.stackBranch == null
-                || branches.clockBranch == null
-                || branches.stackBranch == branches.clockBranch) {
-            return false;
-        }
-        ViewGroup lca = branches.lca;
-        View clockBranch = branches.clockBranch;
-
-        View veil = sleepVeilRef.get();
-        ViewGroup currentParent = sleepVeilParentRef.get();
-        if (veil != null && currentParent != lca) {
-            try {
-                if (veil.getParent() instanceof ViewGroup) {
-                    ((ViewGroup) veil.getParent()).removeView(veil);
-                }
-            } catch (Throwable ignored) {
-            }
-            veil = null;
-        }
-        if (veil == null) {
-            for (int i = 0; i < lca.getChildCount(); i++) {
-                View child = lca.getChildAt(i);
-                if (child != null && SLEEP_VEIL_TAG.equals(child.getTag())) {
-                    veil = child;
-                    break;
-                }
-            }
-        }
-        if (veil == null) {
-            Context ctx = lca.getContext();
-            if (ctx == null) {
-                return false;
-            }
-            veil = new View(ctx);
-            veil.setTag(SLEEP_VEIL_TAG);
-            veil.setBackgroundColor(Color.BLACK);
-            veil.setOutlineProvider(null);
-            veil.setClickable(false);
-            veil.setFocusable(false);
-            veil.setFocusableInTouchMode(false);
-            veil.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            veil.setAlpha(0.0f);
-            veil.setVisibility(View.GONE);
-            veil.setElevation(0.0f);
-            ViewGroup.LayoutParams lp = (lca instanceof FrameLayout)
-                    ? new FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT)
-                    : new ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT);
-            try {
-                lca.addView(veil, lp);
-            } catch (Throwable t) {
-                PixelAodLog.log("failed to mount lockscreen sleep veil", t);
-                return false;
-            }
-        }
-        sleepVeilRef = new WeakReference<>(veil);
-        sleepVeilParentRef = new WeakReference<>(lca);
-
-        View prevClockBranch = savedClockBranchRef.get();
-        if (clockBranchElevated && prevClockBranch != clockBranch) {
-            restoreClockBranchTranslationZ();
-        }
-        if (!clockBranchElevated) {
-            savedClockBranchRef = new WeakReference<>(clockBranch);
-            savedClockBranchTranslationZ = clockBranch.getTranslationZ();
-        }
-
-        float maxNonClockZ = 0.0f;
-        int childCount = lca.getChildCount();
-        for (int i = 0; i < childCount; i++) {
-            View child = lca.getChildAt(i);
-            if (child == null || child == veil || child == clockBranch) {
-                continue;
-            }
-            float z = child.getZ();
-            if (LockscreenStackAodTransitionPolicy.isFinite(z) && z > maxNonClockZ) {
-                maxNonClockZ = z;
-            }
-        }
-        float veilZ = maxNonClockZ + 1.0f;
-        float targetClockZ = veilZ + 1.0f;
-        veil.setElevation(0.0f);
-        veil.setTranslationZ(veilZ);
-        if (clockBranch.getZ() < targetClockZ) {
-            clockBranch.setTranslationZ(targetClockZ - clockBranch.getElevation());
-            clockBranchElevated = true;
-        }
-        return true;
-    }
-
-    private static LcaBranches resolveLcaBranches(View stack, View clockHost) {
-        if (stack == null || clockHost == null) {
-            return null;
-        }
-        Map<View, View> stackBranchByAncestor = new WeakHashMap<>();
-        View child = stack;
-        ViewParent parent = stack.getParent();
-        for (int depth = 0; depth < MAX_ANCESTOR_DEPTH && parent instanceof ViewGroup; depth++) {
-            ViewGroup pg = (ViewGroup) parent;
-            stackBranchByAncestor.put(pg, child);
-            child = pg;
-            parent = pg.getParent();
-        }
-        child = clockHost;
-        parent = clockHost.getParent();
-        for (int depth = 0; depth < MAX_ANCESTOR_DEPTH && parent instanceof ViewGroup; depth++) {
-            ViewGroup pg = (ViewGroup) parent;
-            View stackBranch = stackBranchByAncestor.get(pg);
-            if (stackBranch != null) {
-                return new LcaBranches(pg, stackBranch, child);
-            }
-            child = pg;
-            parent = pg.getParent();
-        }
-        return null;
-    }
-
-    private static void applySleepVeilAlpha(float alpha, boolean visible) {
-        View veil = sleepVeilRef.get();
-        if (veil == null) {
-            return;
-        }
-        float clamped = LockscreenStackAodTransitionPolicy.clamp01(alpha);
-        veil.setAlpha(clamped);
-        int targetVis = visible ? View.VISIBLE : View.GONE;
-        if (veil.getVisibility() != targetVis) {
-            veil.setVisibility(targetVis);
-        }
-    }
-
-    private static void releaseSleepVeil(String reason) {
-        boolean hadVeil = sleepVeilMounted || sleepVeilHoldActive;
-        sleepVeilMounted = false;
-        sleepVeilHoldActive = false;
-        sleepVeilAlpha = 0.0f;
-        View veil = sleepVeilRef.get();
-        if (veil != null) {
-            veil.setAlpha(0.0f);
-            if (veil.getVisibility() != View.GONE) {
-                veil.setVisibility(View.GONE);
-            }
-        }
-        restoreClockBranchTranslationZ();
-        if (hadVeil) {
-            PixelAodLog.i("released lockscreen sleep veil reason=" + reason);
-        }
-    }
-
-    private static void restoreClockBranchTranslationZ() {
-        if (!clockBranchElevated) {
-            return;
-        }
-        View clockBranch = savedClockBranchRef.get();
-        if (clockBranch != null) {
-            clockBranch.setTranslationZ(savedClockBranchTranslationZ);
-        }
-        savedClockBranchRef = new WeakReference<>(null);
-        savedClockBranchTranslationZ = 0.0f;
-        clockBranchElevated = false;
     }
 
     private static View resolveStackWithFallback(View candidate) {
@@ -1129,7 +927,7 @@ final class LockscreenStackAodTransitionController {
             Drawable drawable,
             float multiplier,
             int layerDepth) {
-        if (drawable == null || layerDepth > MAX_DRAWABLE_LAYER_DEPTH) {
+        if (drawable == null || layerDepth > 3) {
             return;
         }
         if (drawable instanceof LayerDrawable) {

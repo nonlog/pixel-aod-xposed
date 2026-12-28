@@ -9,14 +9,14 @@ import org.junit.Test;
 public class LockscreenStackAodTransitionPolicyTest {
 
     @Test
-    public void startsSleepFadeOnlyFromVisibleLockscreen() {
-        assertTrue(LockscreenStackAodTransitionPolicy.shouldStartSleepFade(
+    public void runsOneFrameBlurReleaseOnlyFromVisibleLockscreen() {
+        assertTrue(LockscreenStackAodTransitionPolicy.shouldRunBlurReleaseFrameOnSleep(
                 true, true, true, true));
-        assertFalse(LockscreenStackAodTransitionPolicy.shouldStartSleepFade(
+        assertFalse(LockscreenStackAodTransitionPolicy.shouldRunBlurReleaseFrameOnSleep(
                 true, true, false, true));
-        assertFalse(LockscreenStackAodTransitionPolicy.shouldStartSleepFade(
+        assertFalse(LockscreenStackAodTransitionPolicy.shouldRunBlurReleaseFrameOnSleep(
                 true, true, true, false));
-        assertFalse(LockscreenStackAodTransitionPolicy.shouldStartSleepFade(
+        assertFalse(LockscreenStackAodTransitionPolicy.shouldRunBlurReleaseFrameOnSleep(
                 false, true, true, true));
 
         assertTrue(LockscreenStackAodTransitionPolicy.shouldHideImmediatelyOnSleep(
@@ -25,62 +25,8 @@ public class LockscreenStackAodTransitionPolicyTest {
                 true, true, true, false));
         assertFalse(LockscreenStackAodTransitionPolicy.shouldHideImmediatelyOnSleep(
                 true, true, true, true));
-    }
-
-    @Test
-    public void sleepVeilDarkensOpaqueCardsUniformlyThenReleasesBlurUnderOpaqueBlack() {
-        assertEquals(0.0f,
-                LockscreenStackAodTransitionPolicy.computeSleepVeilAlpha(0L),
-                0.0001f);
-        assertEquals(0.0f,
-                LockscreenStackAodTransitionPolicy.computeSleepVeilAlpha(
-                        LockscreenStackAodTransitionPolicy.SLEEP_VEIL_LEAD_DELAY_MILLIS),
-                0.0001f);
-        assertEquals(1.0f,
-                LockscreenStackAodTransitionPolicy.computeSleepStackMultiplier(0L, true),
-                0.0001f);
-        assertFalse(LockscreenStackAodTransitionPolicy.hasSleepVeilReachedOpaqueBlack(120L));
-
-        long midElapsed = (LockscreenStackAodTransitionPolicy.SLEEP_VEIL_LEAD_DELAY_MILLIS
-                + LockscreenStackAodTransitionPolicy.SLEEP_VEIL_DURATION_MILLIS) / 2L;
-        float midVeil = LockscreenStackAodTransitionPolicy.computeSleepVeilAlpha(midElapsed);
-        assertTrue(midVeil > 0.45f && midVeil < 0.55f);
-        assertEquals(1.0f,
-                LockscreenStackAodTransitionPolicy.computeSleepStackMultiplier(midElapsed, true),
-                0.0001f);
-        assertEquals(1.0f,
-                LockscreenStackAodTransitionPolicy.computeSleepStackMultiplier(
-                        LockscreenStackAodTransitionPolicy.SLEEP_VEIL_DURATION_MILLIS - 1L, true),
-                0.0001f);
-
-        assertEquals(1.0f,
-                LockscreenStackAodTransitionPolicy.computeSleepVeilAlpha(
-                        LockscreenStackAodTransitionPolicy.SLEEP_VEIL_DURATION_MILLIS),
-                0.0001f);
-        assertTrue(LockscreenStackAodTransitionPolicy.hasSleepVeilReachedOpaqueBlack(
-                LockscreenStackAodTransitionPolicy.SLEEP_VEIL_DURATION_MILLIS));
-        float terminalStack = LockscreenStackAodTransitionPolicy.computeSleepStackMultiplier(
-                LockscreenStackAodTransitionPolicy.SLEEP_VEIL_DURATION_MILLIS, true);
-        assertEquals(LockscreenStackAodTransitionPolicy.BLUR_RELEASE_DRAW_ALPHA,
-                terminalStack, 0.0001f);
-        assertTrue(terminalStack > 0.0f && terminalStack <= 0.01f);
         assertEquals(0, LockscreenStackAodTransitionPolicy.resolveFrostedDrawableAlpha(
                 255, LockscreenStackAodTransitionPolicy.BLUR_RELEASE_DRAW_ALPHA));
-    }
-
-    @Test
-    public void rapidSleepAbortReversesPartialVeilSmoothlyBackToZero() {
-        long duration = LockscreenStackAodTransitionPolicy.WAKE_RAPID_REVERSE_DURATION_MILLIS;
-        assertEquals(0.6f,
-                LockscreenStackAodTransitionPolicy.computeWakeVeilReverseAlpha(0.6f, 0L, duration),
-                0.0001f);
-        float mid = LockscreenStackAodTransitionPolicy.computeWakeVeilReverseAlpha(
-                0.6f, duration / 2L, duration);
-        assertTrue(mid > 0.25f && mid < 0.35f);
-        assertEquals(0.0f,
-                LockscreenStackAodTransitionPolicy.computeWakeVeilReverseAlpha(
-                        0.6f, duration, duration),
-                0.0001f);
     }
 
     @Test
@@ -90,25 +36,23 @@ public class LockscreenStackAodTransitionPolicyTest {
         assertTrue(LockscreenStackAodTransitionPolicy.shouldHoldOnWakeStart(
                 LockscreenStackAodTransitionPolicy.Mode.AOD_HIDDEN, false));
         assertTrue(LockscreenStackAodTransitionPolicy.shouldHoldOnWakeStart(
-                LockscreenStackAodTransitionPolicy.Mode.SLEEP_FADING, true));
+                LockscreenStackAodTransitionPolicy.Mode.SLEEP_BLUR_RELEASE, true));
         assertFalse(LockscreenStackAodTransitionPolicy.shouldHoldOnWakeStart(
-                LockscreenStackAodTransitionPolicy.Mode.SLEEP_FADING, false));
+                LockscreenStackAodTransitionPolicy.Mode.SLEEP_BLUR_RELEASE, false));
         assertFalse(LockscreenStackAodTransitionPolicy.shouldHoldOnWakeStart(
                 LockscreenStackAodTransitionPolicy.Mode.IDLE, false));
     }
 
     @Test
-    public void blocksExternalVisibilityOnlyInAodHiddenAndWakeHold() {
-        assertFalse(LockscreenStackAodTransitionPolicy.shouldBlockExternalVisible(
-                LockscreenStackAodTransitionPolicy.Mode.SLEEP_FADING, true));
-        assertFalse(LockscreenStackAodTransitionPolicy.shouldBlockExternalVisible(
-                LockscreenStackAodTransitionPolicy.Mode.WAKE_FADING, true));
-        assertFalse(LockscreenStackAodTransitionPolicy.shouldBlockExternalVisible(
-                LockscreenStackAodTransitionPolicy.Mode.WAKE_VEIL_REVERSING, true));
+    public void blocksExternalVisibilityInSleepBlurReleaseAodHiddenAndWakeHold() {
+        assertTrue(LockscreenStackAodTransitionPolicy.shouldBlockExternalVisible(
+                LockscreenStackAodTransitionPolicy.Mode.SLEEP_BLUR_RELEASE, false));
         assertTrue(LockscreenStackAodTransitionPolicy.shouldBlockExternalVisible(
                 LockscreenStackAodTransitionPolicy.Mode.AOD_HIDDEN, false));
         assertTrue(LockscreenStackAodTransitionPolicy.shouldBlockExternalVisible(
                 LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD, false));
+        assertFalse(LockscreenStackAodTransitionPolicy.shouldBlockExternalVisible(
+                LockscreenStackAodTransitionPolicy.Mode.WAKE_FADING, true));
         assertTrue(LockscreenStackAodTransitionPolicy.shouldBlockExternalVisible(
                 LockscreenStackAodTransitionPolicy.Mode.IDLE, true));
         assertFalse(LockscreenStackAodTransitionPolicy.shouldBlockExternalVisible(
@@ -116,30 +60,92 @@ public class LockscreenStackAodTransitionPolicyTest {
     }
 
     @Test
-    public void triggersWakeRevealOnLeavingAmbientProgressAndSuppressesDuringDirectGone() {
+    public void defersWakeRevealWhileBiometricAuthOrFpTouchOrDisplayDozeActive() {
+        assertTrue(LockscreenStackAodTransitionPolicy.shouldDeferWakeReveal(true, false, true));
+        assertTrue(LockscreenStackAodTransitionPolicy.shouldDeferWakeReveal(false, true, true));
+        assertTrue(LockscreenStackAodTransitionPolicy.shouldDeferWakeReveal(false, false, false));
+        assertFalse(LockscreenStackAodTransitionPolicy.shouldDeferWakeReveal(false, false, true));
+
+        assertFalse(LockscreenStackAodTransitionPolicy.canRevealWakeFromHold(
+                LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD,
+                false, true, false, true, true));
+        assertFalse(LockscreenStackAodTransitionPolicy.canRevealWakeFromHold(
+                LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD,
+                false, false, true, true, true));
+        assertFalse(LockscreenStackAodTransitionPolicy.canRevealWakeFromHold(
+                LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD,
+                false, false, false, false, true));
+        assertFalse(LockscreenStackAodTransitionPolicy.canRevealWakeFromHold(
+                LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD,
+                false, false, false, true, false));
+        assertTrue(LockscreenStackAodTransitionPolicy.canRevealWakeFromHold(
+                LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD,
+                false, false, false, true, true));
+        assertFalse(LockscreenStackAodTransitionPolicy.canRevealWakeFromHold(
+                LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD,
+                true, false, false, true, true));
+    }
+
+    @Test
+    public void triggersWakeRevealOnLeavingAmbientProgressAndBlocksDuringAuthOrDirectGone() {
         assertFalse(LockscreenStackAodTransitionPolicy.shouldTriggerWakeRevealFromTransition(
                 LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD,
                 false,
                 NativeDozeTransitionProgressAdapter.Direction.LEAVING_AMBIENT,
                 0.05f,
-                "RUNNING"));
+                "RUNNING",
+                false, false, true));
         assertTrue(LockscreenStackAodTransitionPolicy.shouldScheduleHeadStartFromTransitionStart(
                 LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD,
                 false,
                 NativeDozeTransitionProgressAdapter.Direction.LEAVING_AMBIENT,
-                "STARTED"));
+                "STARTED",
+                false, false, true));
+        assertFalse(LockscreenStackAodTransitionPolicy.shouldScheduleHeadStartFromTransitionStart(
+                LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD,
+                false,
+                NativeDozeTransitionProgressAdapter.Direction.LEAVING_AMBIENT,
+                "STARTED",
+                true, true, false));
         assertTrue(LockscreenStackAodTransitionPolicy.shouldTriggerWakeRevealFromTransition(
                 LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD,
                 false,
                 NativeDozeTransitionProgressAdapter.Direction.LEAVING_AMBIENT,
                 0.20f,
-                "RUNNING"));
+                "RUNNING",
+                false, false, true));
+        assertFalse(LockscreenStackAodTransitionPolicy.shouldTriggerWakeRevealFromTransition(
+                LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD,
+                false,
+                NativeDozeTransitionProgressAdapter.Direction.LEAVING_AMBIENT,
+                0.50f,
+                "RUNNING",
+                true, false, true));
         assertFalse(LockscreenStackAodTransitionPolicy.shouldTriggerWakeRevealFromTransition(
                 LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD,
                 true,
                 NativeDozeTransitionProgressAdapter.Direction.LEAVING_AMBIENT,
                 0.50f,
-                "RUNNING"));
+                "RUNNING",
+                false, false, true));
+    }
+
+    @Test
+    public void wakeSafetyTimeoutNeverFlashesCardsDuringAuthOrDoze() {
+        assertFalse(LockscreenStackAodTransitionPolicy.shouldRestoreIdleOnWakeSafetyTimeout(
+                false, true, false, true, true));
+        assertFalse(LockscreenStackAodTransitionPolicy.shouldRestoreIdleOnWakeSafetyTimeout(
+                false, false, true, true, true));
+        assertFalse(LockscreenStackAodTransitionPolicy.shouldRestoreIdleOnWakeSafetyTimeout(
+                false, false, false, false, false));
+        assertTrue(LockscreenStackAodTransitionPolicy.shouldRehideToAodOnWakeSafetyTimeout(
+                false, false, false, false, false));
+        assertFalse(LockscreenStackAodTransitionPolicy.shouldRehideToAodOnWakeSafetyTimeout(
+                false, true, true, false, true));
+        assertTrue(LockscreenStackAodTransitionPolicy.shouldRestoreIdleOnWakeSafetyTimeout(
+                false, false, false, true, true));
+        assertTrue(LockscreenStackAodTransitionPolicy.shouldRestoreIdleOnWakeSafetyTimeout(
+                true, false, false, true, true));
     }
 
     @Test

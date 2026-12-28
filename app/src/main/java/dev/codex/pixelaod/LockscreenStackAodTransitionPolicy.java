@@ -4,28 +4,31 @@ package dev.codex.pixelaod;
  * Pure choreography and state rules for synchronizing {@code NotificationStackScrollLayout}
  * visibility/alpha with Lockscreen <-> AOD transitions and external per-card
  * {@code BackgroundBlurDrawable} draw-time opacity contracts.
+ *
+ * <p>On sleep, matching {@code main v0.1.82}, notification cards do not linger or fade out over
+ * the darkening wallpaper: the stack drops immediately to {@link #BLUR_RELEASE_DRAW_ALPHA} for one
+ * frame so {@code Card.drawInRow} executes {@code releaseCardBlur()}, then commits
+ * {@code AOD_HIDDEN} ({@code INVISIBLE}, {@code alpha=0}) on the next frame.
+ *
+ * <p>On wake, the stack stays hidden in {@code WAKE_HOLD} until the display is actually
+ * {@code STATE_ON}, biometric auth overlay is inactive, and no finger is down on the UDFPS sensor,
+ * then fades in smoothly after the wallpaper head start.
  */
 final class LockscreenStackAodTransitionPolicy {
     enum Mode {
         IDLE,
-        SLEEP_FADING,
+        SLEEP_BLUR_RELEASE,
         AOD_HIDDEN,
         WAKE_HOLD,
-        WAKE_FADING,
-        WAKE_VEIL_REVERSING
+        WAKE_FADING
     }
 
-    static final long SLEEP_VEIL_LEAD_DELAY_MILLIS = 45L;
-    static final long SLEEP_VEIL_DURATION_MILLIS = 415L;
-    static final long SLEEP_VEIL_POST_OPAQUE_HOLD_MILLIS = 210L;
-
-    static final long SLEEP_FADE_LEAD_DELAY_MILLIS = SLEEP_VEIL_LEAD_DELAY_MILLIS;
-    static final long SLEEP_FADE_DURATION_MILLIS = SLEEP_VEIL_DURATION_MILLIS;
+    static final long SLEEP_BLUR_RELEASE_SAFETY_MILLIS = 50L;
 
     static final long WAKE_WALLPAPER_HEAD_START_MILLIS = 55L;
     static final long WAKE_HOLD_MAX_WAIT_MILLIS = 205L;
     static final long WAKE_FADE_DURATION_MILLIS = 280L;
-    static final long WAKE_RAPID_REVERSE_DURATION_MILLIS = 160L;
+    static final long WAKE_RAPID_REVERSE_DURATION_MILLIS = 120L;
     static final long WAKE_SAFETY_RESTORE_MILLIS = 700L;
     static final long DIRECT_GONE_RESTORE_DELAY_MILLIS = 320L;
 
@@ -36,7 +39,7 @@ final class LockscreenStackAodTransitionPolicy {
     private LockscreenStackAodTransitionPolicy() {
     }
 
-    static boolean shouldStartSleepFade(
+    static boolean shouldRunBlurReleaseFrameOnSleep(
             boolean moduleEnabled,
             boolean customAodEnabled,
             boolean fromLockscreen,
@@ -52,79 +55,66 @@ final class LockscreenStackAodTransitionPolicy {
         return moduleEnabled && customAodEnabled && (!fromLockscreen || !stackVisibleAndShown);
     }
 
-    static float computeSleepVeilAlpha(long elapsedMillis) {
-        if (elapsedMillis <= SLEEP_VEIL_LEAD_DELAY_MILLIS) {
-            return 0.0f;
-        }
-        if (elapsedMillis >= SLEEP_VEIL_DURATION_MILLIS) {
-            return 1.0f;
-        }
-        long activeSpan = Math.max(1L, SLEEP_VEIL_DURATION_MILLIS - SLEEP_VEIL_LEAD_DELAY_MILLIS);
-        float u = clamp01((float) (elapsedMillis - SLEEP_VEIL_LEAD_DELAY_MILLIS) / (float) activeSpan);
-        float smooth = u * u * (3.0f - 2.0f * u);
-        return clamp01(smooth);
-    }
-
-    static boolean hasSleepVeilReachedOpaqueBlack(long elapsedMillis) {
-        return elapsedMillis >= SLEEP_VEIL_DURATION_MILLIS;
-    }
-
-    static float computeSleepStackMultiplier(long elapsedMillis, boolean sleepVeilMounted) {
-        if (sleepVeilMounted) {
-            return hasSleepVeilReachedOpaqueBlack(elapsedMillis)
-                    ? BLUR_RELEASE_DRAW_ALPHA
-                    : 1.0f;
-        }
-        return computeFallbackSleepFadeMultiplier(elapsedMillis);
-    }
-
-    static float computeFallbackSleepFadeMultiplier(long elapsedMillis) {
-        if (elapsedMillis <= SLEEP_FADE_LEAD_DELAY_MILLIS) {
-            return 1.0f;
-        }
-        if (elapsedMillis >= SLEEP_FADE_DURATION_MILLIS) {
-            return BLUR_RELEASE_DRAW_ALPHA;
-        }
-        long activeSpan = Math.max(1L, SLEEP_FADE_DURATION_MILLIS - SLEEP_FADE_LEAD_DELAY_MILLIS);
-        float u = clamp01((float) (elapsedMillis - SLEEP_FADE_LEAD_DELAY_MILLIS) / (float) activeSpan);
-        float smooth = u * u * (3.0f - 2.0f * u);
-        float multiplier = 1.0f - smooth;
-        if (multiplier <= BLUR_RELEASE_DRAW_ALPHA) {
-            return BLUR_RELEASE_DRAW_ALPHA;
-        }
-        return clamp01(multiplier);
-    }
-
-    static boolean hasSleepFadeReachedBlurRelease(long elapsedMillis) {
-        return elapsedMillis >= SLEEP_VEIL_DURATION_MILLIS;
-    }
-
-    static float computeWakeVeilReverseAlpha(
-            float startVeilAlpha,
-            long elapsedMillis,
-            long durationMillis) {
-        float start = clamp01(startVeilAlpha);
-        if (start <= 0.001f || durationMillis <= 0L || elapsedMillis >= durationMillis) {
-            return 0.0f;
-        }
-        if (elapsedMillis <= 0L) {
-            return start;
-        }
-        float t = clamp01((float) elapsedMillis / (float) durationMillis);
-        float smooth = t * t * (3.0f - 2.0f * t);
-        return clamp01(start * (1.0f - smooth));
-    }
-
     static boolean shouldHoldOnWakeStart(
             Mode currentMode,
             boolean aodSessionActiveOrSettled) {
         if (currentMode == Mode.AOD_HIDDEN || currentMode == Mode.WAKE_HOLD) {
             return true;
         }
-        if (currentMode == Mode.SLEEP_FADING) {
+        if (currentMode == Mode.SLEEP_BLUR_RELEASE) {
             return aodSessionActiveOrSettled;
         }
         return false;
+    }
+
+    static boolean shouldDeferWakeReveal(
+            boolean biometricAuthUiActive,
+            boolean fpTouchDown,
+            boolean displayOn) {
+        return biometricAuthUiActive || fpTouchDown || !displayOn;
+    }
+
+    static boolean canRevealWakeFromHold(
+            Mode currentMode,
+            boolean directGoneActive,
+            boolean biometricAuthUiActive,
+            boolean fpTouchDown,
+            boolean displayOn,
+            boolean interactive) {
+        if (currentMode != Mode.WAKE_HOLD || directGoneActive) {
+            return false;
+        }
+        if (!interactive) {
+            return false;
+        }
+        return !shouldDeferWakeReveal(biometricAuthUiActive, fpTouchDown, displayOn);
+    }
+
+    static boolean shouldRehideToAodOnWakeSafetyTimeout(
+            boolean directGoneActive,
+            boolean biometricAuthUiActive,
+            boolean fpTouchDown,
+            boolean displayOn,
+            boolean interactive) {
+        if (directGoneActive) {
+            return false;
+        }
+        if (biometricAuthUiActive || fpTouchDown) {
+            return false;
+        }
+        return !displayOn || !interactive;
+    }
+
+    static boolean shouldRestoreIdleOnWakeSafetyTimeout(
+            boolean directGoneActive,
+            boolean biometricAuthUiActive,
+            boolean fpTouchDown,
+            boolean displayOn,
+            boolean interactive) {
+        if (directGoneActive) {
+            return true;
+        }
+        return !biometricAuthUiActive && !fpTouchDown && displayOn && interactive;
     }
 
     static boolean shouldTriggerWakeRevealFromTransition(
@@ -132,8 +122,14 @@ final class LockscreenStackAodTransitionPolicy {
             boolean directGoneActive,
             NativeDozeTransitionProgressAdapter.Direction direction,
             float transitionProgress,
-            String phaseName) {
+            String phaseName,
+            boolean biometricAuthUiActive,
+            boolean fpTouchDown,
+            boolean displayOn) {
         if (currentMode != Mode.WAKE_HOLD || directGoneActive) {
+            return false;
+        }
+        if (shouldDeferWakeReveal(biometricAuthUiActive, fpTouchDown, displayOn)) {
             return false;
         }
         if (direction != NativeDozeTransitionProgressAdapter.Direction.LEAVING_AMBIENT) {
@@ -150,10 +146,17 @@ final class LockscreenStackAodTransitionPolicy {
             Mode currentMode,
             boolean directGoneActive,
             NativeDozeTransitionProgressAdapter.Direction direction,
-            String phaseName) {
-        return currentMode == Mode.WAKE_HOLD
-                && !directGoneActive
-                && direction == NativeDozeTransitionProgressAdapter.Direction.LEAVING_AMBIENT
+            String phaseName,
+            boolean biometricAuthUiActive,
+            boolean fpTouchDown,
+            boolean displayOn) {
+        if (currentMode != Mode.WAKE_HOLD || directGoneActive) {
+            return false;
+        }
+        if (shouldDeferWakeReveal(biometricAuthUiActive, fpTouchDown, displayOn)) {
+            return false;
+        }
+        return direction == NativeDozeTransitionProgressAdapter.Direction.LEAVING_AMBIENT
                 && ("STARTED".equalsIgnoreCase(phaseName)
                         || "RUNNING".equalsIgnoreCase(phaseName));
     }
@@ -175,12 +178,12 @@ final class LockscreenStackAodTransitionPolicy {
     }
 
     static boolean shouldBlockExternalVisible(Mode mode, boolean legacySuppressNow) {
-        if (mode == Mode.SLEEP_FADING
-                || mode == Mode.WAKE_FADING
-                || mode == Mode.WAKE_VEIL_REVERSING) {
+        if (mode == Mode.WAKE_FADING) {
             return false;
         }
-        if (mode == Mode.AOD_HIDDEN || mode == Mode.WAKE_HOLD) {
+        if (mode == Mode.SLEEP_BLUR_RELEASE
+                || mode == Mode.AOD_HIDDEN
+                || mode == Mode.WAKE_HOLD) {
             return true;
         }
         return legacySuppressNow;

@@ -3447,10 +3447,38 @@ final class PixelAodHook {
         }
     }
 
+    static boolean isWorkshopFpTouchDown() {
+        return workshopFpTouchDown;
+    }
+
+    static boolean isBiometricAuthUiActive() {
+        return SELECTIVE_BIOMETRIC_PULSE.snapshot().blocksPixelContent();
+    }
+
+    static boolean isPrimaryDisplayStateOn(Context context) {
+        Context ctx = context != null ? context : systemUiContext;
+        if (ctx != null) {
+            try {
+                DisplayManager dm = ctx.getSystemService(DisplayManager.class);
+                if (dm != null) {
+                    Display display = dm.getDisplay(Display.DEFAULT_DISPLAY);
+                    if (display != null) {
+                        return display.getState() == Display.STATE_ON;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return lastOplusDeviceDisplayState == Display.STATE_ON;
+    }
+
     static void onWorkshopFpTouchChanged(boolean fingerDown, String reason) {
         workshopFpTouchDown = fingerDown;
         if (fingerDown) {
             releaseWorkshopPreDozeFpAlphaClamp(reason);
+        } else {
+            LockscreenStackAodTransitionController.onWakeGateStateChanged(
+                    systemUiContext, resolveLockscreenNotificationStack(), reason);
         }
     }
 
@@ -4449,6 +4477,10 @@ final class PixelAodHook {
                     } else if (state == Display.STATE_ON) {
                         PixelUdfpsController.onOplusDisplayStateChanged(
                                 state, "AODDisplayUtil#onScreenStateChanged(" + state + ")");
+                        LockscreenStackAodTransitionController.onWakeGateStateChanged(
+                                systemUiContext,
+                                resolveLockscreenNotificationStack(),
+                                "AODDisplayUtil#onScreenStateChanged(STATE_ON)");
                     }
                 }, int.class);
                 screenStateHooked = true;
@@ -5148,6 +5180,10 @@ final class PixelAodHook {
                 }
                 if (after.blocksPixelContent() != before.blocksPixelContent()) {
                     PixelAodClockView.onSelectiveBiometricPulseChanged(source);
+                    if (before.blocksPixelContent() && !after.blocksPixelContent()) {
+                        LockscreenStackAodTransitionController.onWakeGateStateChanged(
+                                systemUiContext, resolveLockscreenNotificationStack(), source);
+                    }
                 }
             });
             showHooked = true;
@@ -5165,6 +5201,10 @@ final class PixelAodHook {
                 }
                 if (after.blocksPixelContent() != before.blocksPixelContent()) {
                     PixelAodClockView.onSelectiveBiometricPulseChanged(source);
+                    if (before.blocksPixelContent() && !after.blocksPixelContent()) {
+                        LockscreenStackAodTransitionController.onWakeGateStateChanged(
+                                systemUiContext, resolveLockscreenNotificationStack(), source);
+                    }
                 }
             });
             hideHooked = true;
@@ -5188,6 +5228,8 @@ final class PixelAodHook {
                 if (after.blocksPixelContent() != before.blocksPixelContent()) {
                     PixelAodClockView.onSelectiveBiometricPulseChanged(source);
                 }
+                LockscreenStackAodTransitionController.onKeyguardGoingAway(
+                        resolveLockscreenNotificationStack(), true, source);
             });
             authStateHooked = true;
         } catch (Throwable t) {
