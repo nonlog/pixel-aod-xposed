@@ -28,30 +28,34 @@ public class LockscreenStackAodTransitionPolicyTest {
     }
 
     @Test
-    public void sleepFadeDecaysSmoothlyAndClampsAtNonZeroBlurReleaseFloor() {
+    public void sleepFadeHoldsInitialDreamBindWindowThenDecaysToBlurReleaseFloor() {
         assertEquals(1.0f,
-                LockscreenStackAodTransitionPolicy.computeSleepFadeMultiplier(0L, null),
+                LockscreenStackAodTransitionPolicy.computeSleepFadeMultiplier(0L),
                 0.0001f);
-        float mid = LockscreenStackAodTransitionPolicy.computeSleepFadeMultiplier(82L, null);
-        assertTrue("mid sleep alpha should decay smoothly", mid > 0.20f && mid < 0.30f);
+        assertEquals(1.0f,
+                LockscreenStackAodTransitionPolicy.computeSleepFadeMultiplier(
+                        LockscreenStackAodTransitionPolicy.SLEEP_FADE_LEAD_DELAY_MILLIS),
+                0.0001f);
+        assertFalse(LockscreenStackAodTransitionPolicy.hasSleepFadeReachedBlurRelease(120L));
 
-        // Native ENTERING_AMBIENT progress accelerates fade if ahead of time curve.
-        float accelerated = LockscreenStackAodTransitionPolicy.computeSleepFadeMultiplier(
-                50L, 0.85f);
-        assertEquals(0.15f, accelerated, 0.0001f);
+        long midElapsed = (LockscreenStackAodTransitionPolicy.SLEEP_FADE_LEAD_DELAY_MILLIS
+                + LockscreenStackAodTransitionPolicy.SLEEP_FADE_DURATION_MILLIS) / 2L;
+        float mid = LockscreenStackAodTransitionPolicy.computeSleepFadeMultiplier(midElapsed);
+        assertTrue("mid sleep alpha should sit near 0.50", mid > 0.45f && mid < 0.55f);
+
+        float late = LockscreenStackAodTransitionPolicy.computeSleepFadeMultiplier(300L);
+        assertTrue("late sleep alpha should taper smoothly toward zero", late > 0.02f && late < 0.15f);
 
         // End of fade clamps at > 0f and <= 0.01f so ViewGroup dispatches draw() to disable blur.
         float terminal = LockscreenStackAodTransitionPolicy.computeSleepFadeMultiplier(
-                LockscreenStackAodTransitionPolicy.SLEEP_FADE_DURATION_MILLIS, null);
+                LockscreenStackAodTransitionPolicy.SLEEP_FADE_DURATION_MILLIS);
         assertEquals(LockscreenStackAodTransitionPolicy.BLUR_RELEASE_DRAW_ALPHA,
                 terminal, 0.0001f);
         assertTrue(terminal > 0.0f && terminal <= 0.01f);
         assertTrue(LockscreenStackAodTransitionPolicy.hasSleepFadeReachedBlurRelease(
-                LockscreenStackAodTransitionPolicy.SLEEP_FADE_DURATION_MILLIS, null));
-        assertTrue(LockscreenStackAodTransitionPolicy.hasSleepFadeReachedBlurRelease(
-                40L, 0.995f));
-        assertFalse(LockscreenStackAodTransitionPolicy.hasSleepFadeReachedBlurRelease(
-                40L, 0.5f));
+                LockscreenStackAodTransitionPolicy.SLEEP_FADE_DURATION_MILLIS));
+        assertEquals(0, LockscreenStackAodTransitionPolicy.resolveFrostedDrawableAlpha(
+                255, LockscreenStackAodTransitionPolicy.BLUR_RELEASE_DRAW_ALPHA));
     }
 
     @Test
@@ -90,7 +94,7 @@ public class LockscreenStackAodTransitionPolicyTest {
                 LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD,
                 false,
                 NativeDozeTransitionProgressAdapter.Direction.LEAVING_AMBIENT,
-                0.03f,
+                0.05f,
                 "RUNNING"));
         assertTrue(LockscreenStackAodTransitionPolicy.shouldScheduleHeadStartFromTransitionStart(
                 LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD,
@@ -101,7 +105,7 @@ public class LockscreenStackAodTransitionPolicyTest {
                 LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD,
                 false,
                 NativeDozeTransitionProgressAdapter.Direction.LEAVING_AMBIENT,
-                0.15f,
+                0.20f,
                 "RUNNING"));
         assertFalse(LockscreenStackAodTransitionPolicy.shouldTriggerWakeRevealFromTransition(
                 LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD,
@@ -113,15 +117,16 @@ public class LockscreenStackAodTransitionPolicyTest {
 
     @Test
     public void wakeFadeEasesSmoothlyFromNearZeroToFullOpacity() {
+        long duration = LockscreenStackAodTransitionPolicy.WAKE_FADE_DURATION_MILLIS;
         float start = LockscreenStackAodTransitionPolicy.computeWakeFadeMultiplier(
-                0.0f, 0L, 230L);
+                0.0f, 0L, duration);
         assertEquals(LockscreenStackAodTransitionPolicy.WAKE_START_ALPHA, start, 0.0001f);
         float early = LockscreenStackAodTransitionPolicy.computeWakeFadeMultiplier(
-                0.0f, 57L, 230L);
+                0.0f, duration / 4L, duration);
         float mid = LockscreenStackAodTransitionPolicy.computeWakeFadeMultiplier(
-                0.0f, 115L, 230L);
+                0.0f, duration / 2L, duration);
         float end = LockscreenStackAodTransitionPolicy.computeWakeFadeMultiplier(
-                0.0f, 230L, 230L);
+                0.0f, duration, duration);
         assertTrue(early > start && early < 0.25f);
         assertTrue(mid > 0.45f && mid < 0.56f);
         assertEquals(1.0f, end, 0.0001f);

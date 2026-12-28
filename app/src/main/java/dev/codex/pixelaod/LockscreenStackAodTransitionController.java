@@ -2,6 +2,7 @@ package dev.codex.pixelaod;
 
 import android.content.Context;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.LayerDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -29,6 +30,8 @@ import java.util.WeakHashMap;
  */
 final class LockscreenStackAodTransitionController {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final int MAX_VIEW_TRAVERSAL_DEPTH = 6;
+    private static final int MAX_DRAWABLE_LAYER_DEPTH = 3;
 
     private static volatile LockscreenStackAodTransitionPolicy.Mode mode =
             LockscreenStackAodTransitionPolicy.Mode.IDLE;
@@ -39,7 +42,6 @@ final class LockscreenStackAodTransitionController {
     private static float savedBaseAlpha = 1.0f;
     private static float currentMultiplier = 1.0f;
     private static float lastAppliedManagedAlpha = Float.NaN;
-    private static Float latestEnteringAmbientFraction;
     private static boolean managedHidden;
     private static int systemWantedVisibility = View.VISIBLE;
     private static boolean sleepAodSettled;
@@ -116,7 +118,6 @@ final class LockscreenStackAodTransitionController {
             directGoneActive = false;
             wakeHeadStartScheduled = false;
             blurReleaseCommitScheduled = false;
-            latestEnteringAmbientFraction = null;
             sleepAodSettled = !fromLockscreen;
 
             boolean visibleAndShown = stack != null
@@ -148,7 +149,7 @@ final class LockscreenStackAodTransitionController {
                         commitAodHiddenInternal(
                                 resolveTrackedStack(stack), "sleep-fade-safety-commit");
                     }
-                }, LockscreenStackAodTransitionPolicy.SLEEP_FADE_DURATION_MILLIS + 90L);
+                }, LockscreenStackAodTransitionPolicy.SLEEP_FADE_DURATION_MILLIS + 110L);
                 return;
             }
 
@@ -219,7 +220,7 @@ final class LockscreenStackAodTransitionController {
                 return;
             }
             if (mode == LockscreenStackAodTransitionPolicy.Mode.SLEEP_FADING) {
-                // If display already entered low-power DOZE before the 165ms timer finished,
+                // If display already entered low-power DOZE before the fade timer finished,
                 // run one blur-release draw pass if still visible, then lock INVISIBLE.
                 View target = resolveTrackedStack(stack);
                 if (target != null && target.getVisibility() == View.VISIBLE
@@ -261,7 +262,6 @@ final class LockscreenStackAodTransitionController {
             final int gen = generation;
             wakeHeadStartScheduled = false;
             blurReleaseCommitScheduled = false;
-            latestEnteringAmbientFraction = null;
             savedBaseAlpha = 1.0f;
 
             if (!LockscreenStackAodTransitionPolicy.shouldHoldOnWakeStart(mode, aodSettled)) {
@@ -375,12 +375,9 @@ final class LockscreenStackAodTransitionController {
             if (progressSnapshot == null || !progressSnapshot.reliable) {
                 return;
             }
-            if (mode == LockscreenStackAodTransitionPolicy.Mode.SLEEP_FADING
-                    && progressSnapshot.direction
-                            == NativeDozeTransitionProgressAdapter.Direction.ENTERING_AMBIENT) {
-                latestEnteringAmbientFraction = progressSnapshot.ambientFraction;
-                return;
-            }
+            // Note: Do not clamp SLEEP_FADING by ENTERING_AMBIENT ambientFraction; on ColorOS 17,
+            // KeyguardTransitionRepository emits LOCKSCREEN -> DOZING FINISHED in ~88ms while the
+            // visual lockscreen wallpaper scrim is still at ~95% brightness.
             if (LockscreenStackAodTransitionPolicy.shouldTriggerWakeRevealFromTransition(
                     mode,
                     directGoneActive,
@@ -396,7 +393,7 @@ final class LockscreenStackAodTransitionController {
             }
             if (LockscreenStackAodTransitionPolicy.shouldScheduleHeadStartFromTransitionStart(
                     mode, directGoneActive, progressSnapshot.direction, phaseName)) {
-                scheduleWakeRevealAfterHeadStart(target, "leaving-ambient-started");
+                scheduleWakeRevealAfterHeadStart(target, "leaving-ambient-started:" + fromName);
             }
         });
     }
@@ -485,15 +482,15 @@ final class LockscreenStackAodTransitionController {
 
         if (mode == LockscreenStackAodTransitionPolicy.Mode.SLEEP_FADING) {
             currentMultiplier = LockscreenStackAodTransitionPolicy.computeSleepFadeMultiplier(
-                    elapsed, latestEnteringAmbientFraction);
+                    elapsed);
             applyCurrentFadeFrame(stack);
-            if (LockscreenStackAodTransitionPolicy.hasSleepFadeReachedBlurRelease(
-                    elapsed, latestEnteringAmbientFraction)) {
+            if (LockscreenStackAodTransitionPolicy.hasSleepFadeReachedBlurRelease(elapsed)) {
                 if (!blurReleaseCommitScheduled) {
                     blurReleaseCommitScheduled = true;
                     final int gen = generation;
                     // Wait one post-draw frame after the 0.008f blur-release frame so
-                    // CardBlurCompositeDrawable#draw has executed disableBlur() in ViewRootImpl.
+                    // Card.drawInRow / CardBlurCompositeDrawable#draw has executed disableBlur()
+                    // across top-level and grouped child rows in ViewRootImpl.
                     Choreographer.getInstance().postFrameCallback(frameTimeNanos -> {
                         if (gen == generation
                                 && mode == LockscreenStackAodTransitionPolicy.Mode.SLEEP_FADING) {
@@ -608,7 +605,6 @@ final class LockscreenStackAodTransitionController {
         blurReleaseCommitScheduled = false;
         directGoneActive = false;
         sleepAodSettled = false;
-        latestEnteringAmbientFraction = null;
         currentMultiplier = 1.0f;
         float restoreAlpha = LockscreenStackAodTransitionPolicy.clamp01(savedBaseAlpha);
         savedBaseAlpha = 1.0f;
@@ -651,68 +647,69 @@ final class LockscreenStackAodTransitionController {
     }
 
     private static void invalidateStackBlurChildren(View stack) {
-        if (stack == null) {
+        invalidateViewHierarchyRecursive(stack, 0);
+    }
+
+    private static void invalidateViewHierarchyRecursive(View view, int depth) {
+        if (view == null || depth > MAX_VIEW_TRAVERSAL_DEPTH) {
             return;
         }
-        stack.invalidate();
-        if (!(stack instanceof ViewGroup)) {
+        if (depth > 0 && view.getVisibility() != View.VISIBLE) {
             return;
         }
-        ViewGroup group = (ViewGroup) stack;
+        view.invalidate();
+        if (depth == MAX_VIEW_TRAVERSAL_DEPTH || !(view instanceof ViewGroup)) {
+            return;
+        }
+        ViewGroup group = (ViewGroup) view;
         int count = group.getChildCount();
         for (int i = 0; i < count; i++) {
             View child = group.getChildAt(i);
-            if (child == null || child.getVisibility() != View.VISIBLE) {
-                continue;
-            }
-            child.invalidate();
-            if (child instanceof ViewGroup) {
-                ViewGroup rowGroup = (ViewGroup) child;
-                int innerCount = rowGroup.getChildCount();
-                for (int j = 0; j < innerCount; j++) {
-                    View inner = rowGroup.getChildAt(j);
-                    if (inner != null && inner.getVisibility() == View.VISIBLE) {
-                        inner.invalidate();
-                    }
-                }
+            if (child != null && child.getVisibility() == View.VISIBLE) {
+                invalidateViewHierarchyRecursive(child, depth + 1);
             }
         }
     }
 
     private static void scaleTrackedFrostedDrawables(View stack, float multiplier) {
-        if (!(stack instanceof ViewGroup)) {
+        scaleViewHierarchyDrawablesRecursive(stack, multiplier, 0);
+    }
+
+    private static void scaleViewHierarchyDrawablesRecursive(
+            View view,
+            float multiplier,
+            int depth) {
+        if (view == null || depth > MAX_VIEW_TRAVERSAL_DEPTH) {
             return;
         }
-        ViewGroup group = (ViewGroup) stack;
+        if (depth > 0 && view.getVisibility() != View.VISIBLE) {
+            return;
+        }
+        if (depth > 0) {
+            maybeScaleViewFrostedDrawable(view, multiplier);
+        }
+        if (depth == MAX_VIEW_TRAVERSAL_DEPTH || !(view instanceof ViewGroup)) {
+            return;
+        }
+        ViewGroup group = (ViewGroup) view;
         int count = group.getChildCount();
         for (int i = 0; i < count; i++) {
             View child = group.getChildAt(i);
-            if (child == null || child.getVisibility() != View.VISIBLE) {
-                continue;
-            }
-            maybeScaleViewFrostedDrawable(child, multiplier);
-            if (child instanceof ViewGroup) {
-                ViewGroup rowGroup = (ViewGroup) child;
-                int innerCount = rowGroup.getChildCount();
-                for (int j = 0; j < innerCount; j++) {
-                    View inner = rowGroup.getChildAt(j);
-                    if (inner != null && inner.getVisibility() == View.VISIBLE) {
-                        maybeScaleViewFrostedDrawable(inner, multiplier);
-                    }
-                }
+            if (child != null && child.getVisibility() == View.VISIBLE) {
+                scaleViewHierarchyDrawablesRecursive(child, multiplier, depth + 1);
             }
         }
     }
 
     private static void maybeScaleViewFrostedDrawable(View view, float multiplier) {
-        scaleIfFrostedGradientDrawable(view.getBackground(), multiplier);
+        scaleIfManagedBlurDrawable(view.getBackground(), multiplier, 0);
         if (!view.getClass().getName().endsWith("NotificationBackgroundView")) {
             return;
         }
         try {
             Object bg = ModernHookBridge.getObjectField(view, "mBackground");
             if (bg instanceof Drawable) {
-                scaleIfFrostedGradientDrawable((Drawable) bg, multiplier);
+                scaleIfManagedBlurDrawable((Drawable) bg, multiplier, 0);
                 return;
             }
         } catch (Throwable ignored) {
@@ -720,31 +717,56 @@ final class LockscreenStackAodTransitionController {
         try {
             Object bg2 = ModernHookBridge.getObjectField(view, "mBackgroundDrawable");
             if (bg2 instanceof Drawable) {
-                scaleIfFrostedGradientDrawable((Drawable) bg2, multiplier);
+                scaleIfManagedBlurDrawable((Drawable) bg2, multiplier, 0);
             }
         } catch (Throwable ignored) {
         }
     }
 
-    private static void scaleIfFrostedGradientDrawable(Drawable drawable, float multiplier) {
-        if (drawable == null) {
+    private static void scaleIfManagedBlurDrawable(
+            Drawable drawable,
+            float multiplier,
+            int layerDepth) {
+        if (drawable == null || layerDepth > MAX_DRAWABLE_LAYER_DEPTH) {
+            return;
+        }
+        if (drawable instanceof LayerDrawable) {
+            LayerDrawable layers = (LayerDrawable) drawable;
+            int count = layers.getNumberOfLayers();
+            for (int i = 0; i < count; i++) {
+                scaleIfManagedBlurDrawable(layers.getDrawable(i), multiplier, layerDepth + 1);
+            }
             return;
         }
         String clsName = drawable.getClass().getName();
-        // CardBlurCompositeDrawable already reads effectiveWindowAlpha(hv) in draw(); only
-        // FrostedBlurGradientDrawable (shelf / group header) needs explicit setAlpha scaling.
-        if (!clsName.contains("FrostedBlurGradientDrawable")) {
+        if (clsName.contains("FrostedBlurGradientDrawable")) {
+            Integer base = SCALED_FROSTED_DRAWABLES.get(drawable);
+            if (base == null) {
+                int current = drawable.getAlpha();
+                base = current > 10 ? current : 255;
+                SCALED_FROSTED_DRAWABLES.put(drawable, base);
+            }
+            int targetAlpha = LockscreenStackAodTransitionPolicy.resolveFrostedDrawableAlpha(
+                    base, multiplier);
+            drawable.setAlpha(targetAlpha);
             return;
         }
-        Integer base = SCALED_FROSTED_DRAWABLES.get(drawable);
-        if (base == null) {
-            int current = drawable.getAlpha();
-            base = current > 10 ? current : 255;
-            SCALED_FROSTED_DRAWABLES.put(drawable, base);
+        if (clsName.contains("CardBlurCompositeDrawable")) {
+            if (multiplier <= LockscreenStackAodTransitionPolicy.BLUR_RELEASE_DRAW_ALPHA) {
+                Integer base = SCALED_FROSTED_DRAWABLES.get(drawable);
+                if (base == null) {
+                    int current = drawable.getAlpha();
+                    base = current > 10 ? current : 255;
+                    SCALED_FROSTED_DRAWABLES.put(drawable, base);
+                }
+                drawable.setAlpha(0);
+            } else {
+                Integer base = SCALED_FROSTED_DRAWABLES.get(drawable);
+                if (base != null && drawable.getAlpha() != base) {
+                    drawable.setAlpha(base);
+                }
+            }
         }
-        int targetAlpha = LockscreenStackAodTransitionPolicy.resolveFrostedDrawableAlpha(
-                base, multiplier);
-        drawable.setAlpha(targetAlpha);
     }
 
     private static void restoreAllTrackedFrostedDrawables() {

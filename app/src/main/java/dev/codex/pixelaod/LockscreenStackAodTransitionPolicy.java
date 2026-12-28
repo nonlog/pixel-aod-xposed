@@ -14,12 +14,18 @@ final class LockscreenStackAodTransitionPolicy {
         WAKE_FADING
     }
 
-    static final long SLEEP_FADE_DURATION_MILLIS = 165L;
-    static final long WAKE_WALLPAPER_HEAD_START_MILLIS = 35L;
-    static final long WAKE_HOLD_MAX_WAIT_MILLIS = 185L;
-    static final long WAKE_FADE_DURATION_MILLIS = 230L;
-    static final long WAKE_RAPID_REVERSE_DURATION_MILLIS = 150L;
-    static final long WAKE_SAFETY_RESTORE_MILLIS = 650L;
+    /**
+     * Hold full card opacity during the initial ~85ms Dream bind window while the lockscreen
+     * wallpaper is still at 100% brightness, then decay smoothly across 85..345ms in lockstep
+     * with ColorOS's actual ~100..380ms lockscreen screen-off dimming curve.
+     */
+    static final long SLEEP_FADE_LEAD_DELAY_MILLIS = 85L;
+    static final long SLEEP_FADE_DURATION_MILLIS = 345L;
+    static final long WAKE_WALLPAPER_HEAD_START_MILLIS = 55L;
+    static final long WAKE_HOLD_MAX_WAIT_MILLIS = 205L;
+    static final long WAKE_FADE_DURATION_MILLIS = 280L;
+    static final long WAKE_RAPID_REVERSE_DURATION_MILLIS = 160L;
+    static final long WAKE_SAFETY_RESTORE_MILLIS = 700L;
     static final long DIRECT_GONE_RESTORE_DELAY_MILLIS = 320L;
 
     /**
@@ -29,7 +35,7 @@ final class LockscreenStackAodTransitionPolicy {
      */
     static final float BLUR_RELEASE_DRAW_ALPHA = 0.008f;
     static final float WAKE_START_ALPHA = 0.015f;
-    static final float LEAVING_AMBIENT_IMMEDIATE_REVEAL_PROGRESS = 0.12f;
+    static final float LEAVING_AMBIENT_IMMEDIATE_REVEAL_PROGRESS = 0.16f;
 
     private LockscreenStackAodTransitionPolicy() {
     }
@@ -50,41 +56,25 @@ final class LockscreenStackAodTransitionPolicy {
         return moduleEnabled && customAodEnabled && (!fromLockscreen || !stackVisibleAndShown);
     }
 
-    static float computeSleepFadeMultiplier(
-            long elapsedMillis,
-            Float enteringAmbientFractionOrNull) {
-        float timeMultiplier;
-        if (elapsedMillis <= 0L) {
-            timeMultiplier = 1.0f;
-        } else if (elapsedMillis >= SLEEP_FADE_DURATION_MILLIS) {
-            timeMultiplier = 0.0f;
-        } else {
-            float t = clamp01((float) elapsedMillis / (float) SLEEP_FADE_DURATION_MILLIS);
-            float oneMinusT = 1.0f - t;
-            timeMultiplier = oneMinusT * oneMinusT;
+    static float computeSleepFadeMultiplier(long elapsedMillis) {
+        if (elapsedMillis <= SLEEP_FADE_LEAD_DELAY_MILLIS) {
+            return 1.0f;
         }
-        if (enteringAmbientFractionOrNull != null
-                && isFinite(enteringAmbientFractionOrNull)) {
-            float nativeMultiplier = clamp01(1.0f - enteringAmbientFractionOrNull);
-            timeMultiplier = Math.min(timeMultiplier, nativeMultiplier);
-        }
-        if (timeMultiplier <= BLUR_RELEASE_DRAW_ALPHA) {
+        if (elapsedMillis >= SLEEP_FADE_DURATION_MILLIS) {
             return BLUR_RELEASE_DRAW_ALPHA;
         }
-        return clamp01(timeMultiplier);
+        long activeSpan = Math.max(1L, SLEEP_FADE_DURATION_MILLIS - SLEEP_FADE_LEAD_DELAY_MILLIS);
+        float u = clamp01((float) (elapsedMillis - SLEEP_FADE_LEAD_DELAY_MILLIS) / (float) activeSpan);
+        float smooth = u * u * (3.0f - 2.0f * u);
+        float multiplier = 1.0f - smooth;
+        if (multiplier <= BLUR_RELEASE_DRAW_ALPHA) {
+            return BLUR_RELEASE_DRAW_ALPHA;
+        }
+        return clamp01(multiplier);
     }
 
-    static boolean hasSleepFadeReachedBlurRelease(
-            long elapsedMillis,
-            Float enteringAmbientFractionOrNull) {
-        if (elapsedMillis >= SLEEP_FADE_DURATION_MILLIS) {
-            return true;
-        }
-        if (enteringAmbientFractionOrNull != null
-                && isFinite(enteringAmbientFractionOrNull)) {
-            return (1.0f - enteringAmbientFractionOrNull) <= BLUR_RELEASE_DRAW_ALPHA;
-        }
-        return false;
+    static boolean hasSleepFadeReachedBlurRelease(long elapsedMillis) {
+        return elapsedMillis >= SLEEP_FADE_DURATION_MILLIS;
     }
 
     static boolean shouldHoldOnWakeStart(
@@ -162,6 +152,9 @@ final class LockscreenStackAodTransitionPolicy {
 
     static int resolveFrostedDrawableAlpha(int baseDrawableAlpha, float multiplier) {
         int clampedBase = Math.max(0, Math.min(255, baseDrawableAlpha));
+        if (multiplier <= BLUR_RELEASE_DRAW_ALPHA) {
+            return 0;
+        }
         return Math.max(0, Math.min(255, Math.round(clampedBase * clamp01(multiplier))));
     }
 
