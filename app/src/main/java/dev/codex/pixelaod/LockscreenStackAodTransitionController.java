@@ -744,19 +744,32 @@ final class LockscreenStackAodTransitionController {
                 if (Collection.class.isAssignableFrom(f.getType())) {
                     f.setAccessible(true);
                     aggDrawablesField = f;
-                    break;
+                    if ("mDrawables".equals(f.getName())) {
+                        break;
+                    }
                 }
             }
             aggOnUpdatedMethod = aggCls.getDeclaredMethod("onBlurDrawableUpdated", blurCls);
             aggOnUpdatedMethod.setAccessible(true);
-            blurRectField = blurCls.getDeclaredField("mRect");
-            blurRectField.setAccessible(true);
+            for (Field f : blurCls.getDeclaredFields()) {
+                if (RectF.class.isAssignableFrom(f.getType())) {
+                    f.setAccessible(true);
+                    blurRectField = f;
+                    if ("mRect".equals(f.getName())) {
+                        break;
+                    }
+                }
+            }
             blurSetRadiusMethod = blurCls.getMethod("setBlurRadius", int.class);
             blurSetRadiusMethod.setAccessible(true);
             blurSetAlphaMethod = blurCls.getMethod("setAlpha", int.class);
             blurSetAlphaMethod.setAccessible(true);
             blurSetColorMethod = blurCls.getMethod("setColor", int.class);
             blurSetColorMethod.setAccessible(true);
+            PixelAodLog.i("resolved ViewRootImpl blur aggregator handles"
+                    + " aggField=" + (vriBlurAggregatorField != null ? vriBlurAggregatorField.getName() : "null")
+                    + " drawablesField=" + (aggDrawablesField != null ? aggDrawablesField.getName() : "null")
+                    + " rectField=" + (blurRectField != null ? blurRectField.getName() : "null"));
         } catch (Throwable t) {
             PixelAodLog.log("failed to resolve ViewRootImpl blur aggregator handles", t);
         }
