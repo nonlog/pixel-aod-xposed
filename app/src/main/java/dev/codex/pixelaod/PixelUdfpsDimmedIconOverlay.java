@@ -167,7 +167,7 @@ final class PixelUdfpsDimmedIconOverlay {
             primaryAnchor.invalidate();
             try (SurfaceControl.Transaction hideTx = new SurfaceControl.Transaction()) {
                 hideTx.setAlpha(overlaySc, 0f);
-                hideTx.hide(overlaySc);
+                hideTx.setVisibility(overlaySc, false);
                 return primaryAsc.applyTransactionOnDraw(hideTx);
             }
         } catch (Throwable throwable) {
@@ -188,7 +188,7 @@ final class PixelUdfpsDimmedIconOverlay {
             }
             try (SurfaceControl.Transaction showTx = new SurfaceControl.Transaction()) {
                 showTx.setAlpha(overlaySc, 1f);
-                showTx.show(overlaySc);
+                showTx.setVisibility(overlaySc, true);
                 boolean attached = false;
                 if (Build.VERSION.SDK_INT >= 31) {
                     AttachedSurfaceControl asc = view.getRootSurfaceControl();

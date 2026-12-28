@@ -59,4 +59,16 @@ final class PixelUdfpsDimmedOverlayPolicy {
     static float overlayTargetAlpha(boolean outlineOnly) {
         return outlineOnly ? AOD_OVERLAY_ALPHA : LOCKSCREEN_OVERLAY_ALPHA;
     }
+
+    static float normalLayerAlphaFactor(float outlineProgress) {
+        return clampUnit(1f - clampUnit(outlineProgress) * 1.15f);
+    }
+
+    static float dashedLayerAlphaFactor(float outlineProgress) {
+        return clampUnit(clampUnit(outlineProgress) * 1.25f);
+    }
+
+    private static float clampUnit(float value) {
+        return Math.max(0f, Math.min(1f, value));
+    }
 }

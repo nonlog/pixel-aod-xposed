@@ -247,8 +247,8 @@ final class PixelUdfpsDrawable extends Drawable {
             return;
         }
         float progress = clamp(outlineProgress);
-        float normalAlpha = normalLayerAlphaFactor(progress);
-        float dashedAlpha = dashedLayerAlphaFactor(progress);
+        float normalAlpha = PixelUdfpsDimmedOverlayPolicy.normalLayerAlphaFactor(progress);
+        float dashedAlpha = PixelUdfpsDimmedOverlayPolicy.dashedLayerAlphaFactor(progress);
         if (normalAlpha > 0f) {
             backgroundPaint.setColor(backgroundColor);
             backgroundPaint.setAlpha(modulatedAlpha(backgroundColor, normalAlpha));
@@ -347,14 +347,6 @@ final class PixelUdfpsDrawable extends Drawable {
 
     private static float lerp(float from, float to, float progress) {
         return from + (to - from) * progress;
-    }
-
-    static float normalLayerAlphaFactor(float outlineProgress) {
-        return clamp(1f - clamp(outlineProgress) * 1.15f);
-    }
-
-    static float dashedLayerAlphaFactor(float outlineProgress) {
-        return clamp(clamp(outlineProgress) * 1.25f);
     }
 
     private static float clamp(float value) {
