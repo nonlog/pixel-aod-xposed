@@ -400,6 +400,10 @@ final class WorkshopDirectDozePolicy {
         if (!inWakeWindow || requestedAlpha < STALE_AOD_FP_ALPHA_FLOOR) {
             return false;
         }
+        if (!Float.isNaN(lastInteractiveAlpha) && !Float.isInfinite(lastInteractiveAlpha)
+                && lastInteractiveAlpha > 0.0f && requestedAlpha <= lastInteractiveAlpha + 0.01f) {
+            return false;
+        }
         float clamped = clampPreDozeFpBrightnessAlpha(requestedAlpha, lastInteractiveAlpha);
         return clamped + 0.01f < requestedAlpha;
     }
