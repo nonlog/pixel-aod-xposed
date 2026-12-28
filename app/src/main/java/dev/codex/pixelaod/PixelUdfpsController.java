@@ -1058,7 +1058,7 @@ final class PixelUdfpsController {
         if (uiMech == null) {
             return;
         }
-        ImageView icon = findPrimaryIcon(uiMech);
+        ImageView icon = findFingerprintIcon(uiMech);
         if (icon == null || !isReplacementEnabled(icon.getContext())) {
             return;
         }
@@ -1110,7 +1110,7 @@ final class PixelUdfpsController {
                     if (uiMech == null) {
                         return;
                     }
-                    ImageView primaryIcon = findPrimaryIcon(uiMech);
+                    ImageView primaryIcon = findFingerprintIcon(uiMech);
                     if (primaryIcon == null || !isReplacementEnabled(primaryIcon.getContext())) {
                         return;
                     }
