@@ -20,6 +20,7 @@ import android.view.Display;
 import android.view.SurfaceControl;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.animation.Animation;
 import android.widget.ImageView;
 
 import java.lang.ref.WeakReference;
@@ -30,6 +31,7 @@ import java.lang.reflect.Modifier;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * In-display fingerprint (UDFPS) visual and HDR press controller.
@@ -144,6 +146,10 @@ final class PixelUdfpsController {
     private static final Map<ImageView, ValueAnimator> EXIT_ANIMATORS = new WeakHashMap<>();
     private static final ThreadLocal<Boolean> IN_NOTIFY_HIDE_AOD_ICON = new ThreadLocal<>();
     private static final ThreadLocal<Boolean> IN_PRIMARY_DRAWABLE_SWAP = new ThreadLocal<>();
+    private static final ThreadLocal<Boolean> IN_PRIMARY_ALPHA_PROMOTION = new ThreadLocal<>();
+    private static final AtomicBoolean DISPLAY_LISTENER_REGISTERED = new AtomicBoolean(false);
+    private static final AtomicInteger LAST_OBSERVED_DISPLAY_STATE =
+            new AtomicInteger(Display.STATE_UNKNOWN);
     private static final Map<ImageView, PixelUdfpsGlowOverlay> GLOW_OVERLAYS = new WeakHashMap<>();
     private static final Map<ImageView, View.OnAttachStateChangeListener> HDR_ATTACH_LISTENERS = new WeakHashMap<>();
     private static final Map<ImageView, HdrSurfaceState> LAST_HDR_SURFACE_STATES =
@@ -217,6 +223,9 @@ final class PixelUdfpsController {
                     final Method target = method;
                     target.setAccessible(true);
                     ModernHookBridge.hookAfter(target, param -> {
+                        if (Boolean.TRUE.equals(IN_PRIMARY_ALPHA_PROMOTION.get())) {
+                            return;
+                        }
                         if (!(param.thisObject instanceof ImageView)) {
                             return;
                         }
@@ -307,6 +316,27 @@ final class PixelUdfpsController {
                     param.args[0] = existing;
                 }
             }, Drawable.class);
+            try {
+                ModernHookBridge.hookBefore(View.class, "startAnimation", param -> {
+                    if (param.thisObject == null || param.thisObject.getClass() != iconClass) {
+                        return;
+                    }
+                    if (param.args == null || param.args.length == 0
+                            || !(param.args[0] instanceof Animation)) {
+                        return;
+                    }
+                    ImageView icon = (ImageView) param.thisObject;
+                    if (!isReplacementEnabled(icon.getContext())) {
+                        return;
+                    }
+                    Object uiMech = lastUiMech.get();
+                    if (uiMech != null
+                            && readObjectField(uiMech, "fadeInAlphaAnimation") == param.args[0]) {
+                        param.setResult(null);
+                    }
+                }, Animation.class);
+            } catch (Throwable ignored) {
+            }
             PixelAodLog.log("hooked Pixel UDFPS primary icon drawable guard class=" + ICON_CLASS);
             return 1;
         } catch (Throwable throwable) {
@@ -488,10 +518,6 @@ final class PixelUdfpsController {
                     }
                     rememberUiMech(uiMech);
                     Context hookCtx = contextFrom(param, uiMech);
-                    if (uiMechClass && "startToAnimInDream".equals(target.getName())
-                            && isReplacementEnabled(hookCtx)) {
-                        writeBooleanField(uiMech, "needDoFadeInAnimation", false);
-                    }
                     handleVisualCallback(hookCtx, uiMech,
                             target.getName(), param.args, source);
                 });
@@ -894,6 +920,7 @@ final class PixelUdfpsController {
         // RenderNode alpha at 1.0. Never call Drawable.setAlpha(int) here or subsequent visual
         // refreshes clobber brightnessAlpha back to full HBM intensity.
         drawable.setExitFadeAlpha(1f);
+        ensureDisplayListenerRegistered(resolved, icon);
         boolean dark = isDark(resolved);
         boolean hasDimLayer = findViewField(uiMech, "dimLayer", "mDimLayer") != null;
         boolean displayInDoze = isDisplayInDoze(icon);
@@ -905,6 +932,16 @@ final class PixelUdfpsController {
         boolean wantDimmedOverlay = PixelUdfpsDimmedOverlayPolicy.shouldUseDimmedOverlay(
                 hasDimLayer, displayInDoze, aod,
                 liveTouchDown, primaryVisible, icon.getAlpha());
+        if (!wantDimmedOverlay && PixelUdfpsDimmedOverlayPolicy.shouldPromotePrimaryAlphaOnDozeHandoff(
+                displayInDoze, aod, liveTouchDown, primaryVisible, icon.getAlpha())) {
+            IN_PRIMARY_ALPHA_PROMOTION.set(Boolean.TRUE);
+            try {
+                PixelAodHook.promotePrimaryFpAlphaForDozeHandoff(
+                        icon, PixelUdfpsDimmedOverlayPolicy.AOD_OVERLAY_ALPHA, source);
+            } finally {
+                IN_PRIMARY_ALPHA_PROMOTION.remove();
+            }
+        }
         boolean useDimmedOverlay = wantDimmedOverlay
                 && showDimmedIconOverlay(icon, resolved, aod, dark, animate, force);
         drawable.setSuppressedByDimmedOverlay(useDimmedOverlay);
@@ -1013,6 +1050,80 @@ final class PixelUdfpsController {
         }
         overlay.show(centerX, centerY, aod, dark, animate, refreshColors);
         return true;
+    }
+
+    static void onOplusDisplayStateChanged(int displayState, String source) {
+        LAST_OBSERVED_DISPLAY_STATE.set(displayState);
+        Object uiMech = lastUiMech.get();
+        if (uiMech == null) {
+            return;
+        }
+        ImageView icon = findPrimaryIcon(uiMech);
+        if (icon == null || !isReplacementEnabled(icon.getContext())) {
+            return;
+        }
+        applyVisualStateNowOrPost(icon.getContext(), uiMech, icon, source, false, false);
+    }
+
+    private static void ensureDisplayListenerRegistered(Context context, ImageView icon) {
+        if (context == null || !DISPLAY_LISTENER_REGISTERED.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            final DisplayManager dm = context.getApplicationContext()
+                    .getSystemService(DisplayManager.class);
+            if (dm == null) {
+                DISPLAY_LISTENER_REGISTERED.set(false);
+                return;
+            }
+            Display initial = dm.getDisplay(Display.DEFAULT_DISPLAY);
+            if (initial != null) {
+                LAST_OBSERVED_DISPLAY_STATE.set(initial.getState());
+            }
+            Handler callbackHandler = icon != null && icon.getHandler() != null
+                    ? icon.getHandler()
+                    : MAIN;
+            dm.registerDisplayListener(new DisplayManager.DisplayListener() {
+                @Override
+                public void onDisplayAdded(int displayId) {
+                }
+
+                @Override
+                public void onDisplayRemoved(int displayId) {
+                }
+
+                @Override
+                public void onDisplayChanged(int displayId) {
+                    if (displayId != Display.DEFAULT_DISPLAY) {
+                        return;
+                    }
+                    Display display = dm.getDisplay(Display.DEFAULT_DISPLAY);
+                    if (display == null) {
+                        return;
+                    }
+                    int state = display.getState();
+                    int prev = LAST_OBSERVED_DISPLAY_STATE.getAndSet(state);
+                    if (prev == state) {
+                        return;
+                    }
+                    Object uiMech = lastUiMech.get();
+                    if (uiMech == null) {
+                        return;
+                    }
+                    ImageView primaryIcon = findPrimaryIcon(uiMech);
+                    if (primaryIcon == null || !isReplacementEnabled(primaryIcon.getContext())) {
+                        return;
+                    }
+                    applyVisualStateNowOrPost(primaryIcon.getContext(), uiMech, primaryIcon,
+                            "DisplayListener#onDisplayChanged(" + prev + "->" + state + ")",
+                            false, false);
+                }
+            }, callbackHandler);
+            PixelAodLog.i("registered Pixel UDFPS real-time DisplayListener");
+        } catch (Throwable throwable) {
+            DISPLAY_LISTENER_REGISTERED.set(false);
+            PixelAodLog.log("failed to register Pixel UDFPS DisplayListener", throwable);
+        }
     }
 
     private static boolean isDisplayInDoze(View icon) {

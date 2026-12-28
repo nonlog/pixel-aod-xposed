@@ -14,14 +14,15 @@ final class PixelUdfpsDimmedOverlayPolicy {
 
     /**
      * Keeps the below-DimLayer overlay active on lockscreen AND during the pre-DOZE AOD
-     * transition while the display is still in STATE_ON (not yet STATE_DOZE/DOZE_SUSPEND) or
-     * while the primary OnScreenFingerprintIcon is still held at ColorOS's 0.2 pre-DOZE floor.
+     * transition while the display is still in STATE_ON (not yet STATE_DOZE/DOZE_SUSPEND).
      *
-     * <p>Note: On OnePlus 12, OnScreenFingerprintDimLayer keeps View.VISIBLE (0x0) even in
-     * DOZE_SUSPEND while SurfaceFlinger destroys its output layer on ON->DOZE, and
-     * OnScreenFingerprintUiMech.onDozeState flips early at onDreamingStart before Display enters
-     * STATE_DOZE. Using the real Display DOZE state plus primary steady alpha (> 0.25) ensures
-     * the overlay stays alive across ON->DOZE and hands off reliably once steady DOZE lands.</p>
+     * <p>Note: On OnePlus 12, the instant Display transitions to STATE_DOZE/DOZE_SUSPEND,
+     * SurfaceFlinger destroys {@code OnScreenFingerprintDimLayer} AND OPlus HWC elevates
+     * {@code VRI[NotificationShade]} from z=2 to z=1090519041 (0x41000001), immediately occluding
+     * {@code PixelUdfpsDimmedIcon} (z=3). Ownership therefore MUST hand off immediately to
+     * {@code OnScreenFingerprintIcon} (z=1090519090, above NotificationShade) as soon as
+     * {@code displayInDoze} becomes true — paired with proactive primary alpha promotion from
+     * ColorOS's pre-DOZE 0.2 floor to 0.8 so there is zero occlusion gap and zero dim flash.</p>
      */
     static boolean shouldUseDimmedOverlay(
             boolean hasDimLayer,
@@ -36,11 +37,67 @@ final class PixelUdfpsDimmedOverlayPolicy {
         if (!aod) {
             return true;
         }
-        if (!displayInDoze) {
-            return true;
-        }
-        return Float.isFinite(primaryViewAlpha)
+        return !displayInDoze;
+    }
+
+    /**
+     * Returns true when handing off directly on Display STATE_DOZE entry while ColorOS's
+     * {@code OnScreenBrightnessUtils} has not yet received {@code onScreenTurnedOff()} and is
+     * still holding {@code OnScreenFingerprintIcon} at its 0.2 pre-DOZE floor.
+     */
+    static boolean shouldPromotePrimaryAlphaOnDozeHandoff(
+            boolean displayInDoze,
+            boolean aod,
+            boolean liveTouchDown,
+            boolean primaryIconVisible,
+            float primaryViewAlpha) {
+        return displayInDoze
+                && aod
+                && !liveTouchDown
+                && primaryIconVisible
+                && Float.isFinite(primaryViewAlpha)
+                && primaryViewAlpha > 0f
                 && primaryViewAlpha <= PRE_DOZE_PRIMARY_ALPHA_CEILING;
+    }
+
+    /**
+     * Promotes late pre-DOZE 0.2 brightnessAlpha writes up to steady AOD 0.8 once the hardware
+     * display is already in STATE_DOZE/DOZE_SUSPEND, preventing a post-handoff brightness dip.
+     */
+    static float resolvePrimaryDozeAlpha(
+            boolean displayInDoze,
+            boolean interactive,
+            boolean liveTouchDown,
+            float requestedAlpha) {
+        if (displayInDoze
+                && !interactive
+                && !liveTouchDown
+                && Float.isFinite(requestedAlpha)
+                && requestedAlpha > 0f
+                && requestedAlpha <= PRE_DOZE_PRIMARY_ALPHA_CEILING) {
+            return AOD_OVERLAY_ALPHA;
+        }
+        return requestedAlpha;
+    }
+
+    /**
+     * Computes the target alpha when releasing a pre-DOZE alpha clamp. Never lowers an icon that
+     * has already reached a higher steady alpha (e.g. 0.8 -> 0.2 regression when a stale pre-DOZE
+     * 0.2 pending value is released after onScreenTurnedOff already applied 0.8).
+     */
+    static float resolveClampedReleaseAlpha(
+            float pendingAlpha,
+            float currentViewAlpha,
+            boolean displayInDoze,
+            boolean liveTouchDown) {
+        if (!Float.isFinite(pendingAlpha) || pendingAlpha <= 0f) {
+            return Float.NaN;
+        }
+        float target = resolvePrimaryDozeAlpha(displayInDoze, false, liveTouchDown, pendingAlpha);
+        if (Float.isFinite(currentViewAlpha) && currentViewAlpha >= target - 0.001f) {
+            return Float.NaN;
+        }
+        return target;
     }
 
     /**

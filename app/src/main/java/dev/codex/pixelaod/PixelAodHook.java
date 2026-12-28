@@ -3347,6 +3347,30 @@ final class PixelAodHook {
         }
     }
 
+    static void promotePrimaryFpAlphaForDozeHandoff(
+            View iconView, float targetAlpha, String reason) {
+        if (iconView == null || !Float.isFinite(targetAlpha) || targetAlpha <= 0f) {
+            return;
+        }
+        pendingWorkshopFpDozeAlpha = Float.NaN;
+        lastOnScreenFpIcon = new WeakReference<>(iconView);
+        reapplyingWorkshopFpAlpha = true;
+        try {
+            try {
+                ModernHookBridge.callMethod(iconView, "setMaxBrightnessToAlpha", targetAlpha);
+            } catch (Throwable ignored) {
+                ModernHookBridge.callMethod(iconView, "setBrightnessAlpha", targetAlpha);
+            }
+            PixelAodLog.i("promoted primary FP brightnessAlpha for immediate DOZE handoff"
+                    + " applied=" + targetAlpha
+                    + " reason=" + reason);
+        } catch (Throwable t) {
+            PixelAodLog.log("failed to promote primary FP brightnessAlpha for DOZE handoff", t);
+        } finally {
+            reapplyingWorkshopFpAlpha = false;
+        }
+    }
+
     static void releaseWorkshopPreDozeFpAlphaClamp(String reason) {
         final float pending = pendingWorkshopFpDozeAlpha;
         pendingWorkshopFpDozeAlpha = Float.NaN;
@@ -3358,15 +3382,38 @@ final class PixelAodHook {
             return;
         }
         Runnable apply = () -> {
+            float currentAlpha = icon instanceof View ? ((View) icon).getAlpha() : Float.NaN;
+            boolean inDoze = WorkshopDirectDozePolicy.isLowPowerDozeState(
+                    lastOplusDeviceDisplayState);
+            if (!inDoze && icon instanceof View) {
+                try {
+                    Display d = ((View) icon).getDisplay();
+                    if (d != null) {
+                        inDoze = WorkshopDirectDozePolicy.isLowPowerDozeState(d.getState());
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            float target = PixelUdfpsDimmedOverlayPolicy.resolveClampedReleaseAlpha(
+                    pending, currentAlpha, inDoze, workshopFpTouchDown);
+            if (Float.isNaN(target)) {
+                PixelAodLog.log("skipped stale pre-DOZE FP brightnessAlpha clamp release"
+                        + " pending=" + pending
+                        + " current=" + currentAlpha
+                        + " reason=" + reason);
+                return;
+            }
             reapplyingWorkshopFpAlpha = true;
             try {
                 try {
-                    ModernHookBridge.callMethod(icon, "setMaxBrightnessToAlpha", pending);
+                    ModernHookBridge.callMethod(icon, "setMaxBrightnessToAlpha", target);
                 } catch (Throwable ignored) {
-                    ModernHookBridge.callMethod(icon, "setBrightnessAlpha", pending);
+                    ModernHookBridge.callMethod(icon, "setBrightnessAlpha", target);
                 }
                 PixelAodLog.i("released pre-DOZE FP brightnessAlpha clamp"
-                        + " applied=" + pending
+                        + " applied=" + target
+                        + " pending=" + pending
+                        + " current=" + currentAlpha
                         + " reason=" + reason);
             } catch (Throwable t) {
                 PixelAodLog.log("failed to release pre-DOZE FP brightnessAlpha clamp", t);
@@ -4250,6 +4297,11 @@ final class PixelAodHook {
                     if (WorkshopDirectDozePolicy.isLowPowerDozeState(state)) {
                         releaseWorkshopPreDozeFpAlphaClamp(
                                 "AODDisplayUtil#onScreenStateChanged(" + state + ")");
+                        PixelUdfpsController.onOplusDisplayStateChanged(
+                                state, "AODDisplayUtil#onScreenStateChanged(" + state + ")");
+                    } else if (state == Display.STATE_ON) {
+                        PixelUdfpsController.onOplusDisplayStateChanged(
+                                state, "AODDisplayUtil#onScreenStateChanged(" + state + ")");
                     }
                 }, int.class);
                 screenStateHooked = true;
@@ -4321,28 +4373,6 @@ final class PixelAodHook {
             PixelAodLog.log(
                     "failed to hook OPlus OnScreenFpControl AOD sensor registration", t);
         }
-        try {
-            Class<?> uiMechClass = ModernHookBridge.findClass(
-                    OPLUS_ON_SCREEN_FINGERPRINT_UI_MECH, classLoader);
-            ModernHookBridge.hookAfter(uiMechClass, "startToAnimInDream", param -> {
-                if (param.thisObject == null || !isWorkshopMaskSuppressedInSession()
-                        || !PanoramicAodHardwareBridge.isHardwareChannelArmed()) {
-                    return;
-                }
-                try {
-                    java.lang.reflect.Field field = param.thisObject.getClass()
-                            .getDeclaredField("needDoFadeInAnimation");
-                    field.setAccessible(true);
-                    if (field.getBoolean(param.thisObject)) {
-                        field.setBoolean(param.thisObject, false);
-                        PixelAodLog.i("suppressed OPlus FP fade-in animation during Workshop direct DOZE");
-                    }
-                } catch (Throwable ignored) {
-                }
-            });
-        } catch (Throwable t) {
-            PixelAodLog.log("failed to hook OnScreenFingerprintUiMech#startToAnimInDream", t);
-        }
         boolean fpAlphaHooked = false;
         try {
             Class<?> fpIconClass = ModernHookBridge.findClass(OPLUS_ON_SCREEN_FP_ICON, classLoader);
@@ -4374,11 +4404,40 @@ final class PixelAodHook {
                         context, PixelAodSettings.KEY_CUSTOM_AOD, true);
                 int deviceDisplayState = readOplusDeviceDisplayState(
                         resolvedDisplayUtilClass, context, lastOplusDeviceDisplayState);
+                int liveDisplayState = deviceDisplayState;
+                if (iconView != null) {
+                    try {
+                        Display d = iconView.getDisplay();
+                        if (d != null) {
+                            liveDisplayState = d.getState();
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                boolean inLowPowerDoze = WorkshopDirectDozePolicy.isLowPowerDozeState(
+                        deviceDisplayState)
+                        || WorkshopDirectDozePolicy.isLowPowerDozeState(liveDisplayState);
+                if (inLowPowerDoze) {
+                    pendingWorkshopFpDozeAlpha = Float.NaN;
+                    if (moduleEnabled && customAodEnabled && isWorkshopMaskSuppressedInSession()) {
+                        float promoted = PixelUdfpsDimmedOverlayPolicy.resolvePrimaryDozeAlpha(
+                                true, false, workshopFpTouchDown, requestedAlpha);
+                        if (promoted > requestedAlpha) {
+                            param.args[0] = promoted;
+                            PixelAodLog.i("promoted late pre-DOZE FP brightnessAlpha in DOZE"
+                                    + " requested=" + requestedAlpha
+                                    + " promoted=" + promoted
+                                    + " displayState=" + liveDisplayState);
+                        }
+                    }
+                    return;
+                }
                 if (!WorkshopDirectDozePolicy.shouldClampFpAlphaDuringPanoramicTransition(
                         moduleEnabled, customAodEnabled,
                         PanoramicAodHardwareBridge.isHardwareChannelArmed(),
                         isWorkshopMaskSuppressedInSession(),
                         deviceDisplayState, false, workshopFpTouchDown)) {
+                    pendingWorkshopFpDozeAlpha = Float.NaN;
                     return;
                 }
                 float clamped = WorkshopDirectDozePolicy.clampPreDozeFpBrightnessAlpha(
