@@ -331,6 +331,7 @@ final class PixelAodHook {
     private static volatile WeakReference<View> lastLockscreenNotificationStack =
             new WeakReference<>(null);
     private static volatile boolean lockscreenStackHiddenForAod;
+    private static volatile long lastWakeFromDozeUptimeMs = -1L;
 
     private PixelAodHook() {
     }
@@ -4537,6 +4538,22 @@ final class PixelAodHook {
                 boolean interactive = PixelAodClockView.isDeviceInteractive(context);
                 boolean wakingFromDoze = PixelUdfpsController.isWakingFromDoze();
                 if (interactive || wakingFromDoze) {
+                    long wakeTs = lastWakeFromDozeUptimeMs;
+                    long elapsedWake = wakeTs > 0L ? (SystemClock.uptimeMillis() - wakeTs) : -1L;
+                    if (WorkshopDirectDozePolicy.shouldClampStaleWakeFpAlpha(
+                            wakingFromDoze, elapsedWake, workshopFpTouchDown,
+                            requestedAlpha, lastInteractiveFpBrightnessAlpha)) {
+                        float clamped = WorkshopDirectDozePolicy.clampPreDozeFpBrightnessAlpha(
+                                requestedAlpha, lastInteractiveFpBrightnessAlpha);
+                        param.args[0] = clamped;
+                        pendingWorkshopFpDozeAlpha = Float.NaN;
+                        PixelAodLog.i("clamped stale wake FP brightnessAlpha"
+                                + " requested=" + requestedAlpha
+                                + " clamped=" + clamped
+                                + " lastInteractive=" + lastInteractiveFpBrightnessAlpha
+                                + " elapsedWakeMs=" + elapsedWake);
+                        return;
+                    }
                     if (interactive && !Float.isNaN(requestedAlpha)
                             && !Float.isInfinite(requestedAlpha) && requestedAlpha > 0.0f) {
                         lastInteractiveFpBrightnessAlpha = requestedAlpha;
@@ -5642,6 +5659,7 @@ final class PixelAodHook {
             String name = method.getName();
             if ("onStartedGoingToSleep".equals(name)) {
                 ModernHookBridge.hookBefore(method, param -> {
+                    lastWakeFromDozeUptimeMs = -1L;
                     PixelUdfpsController.onDeviceGoingToSleep(
                             "KeyguardService#onStartedGoingToSleep");
                     latchPreKeyguardSleepOrigin(param.thisObject, binderClass);
@@ -5649,6 +5667,7 @@ final class PixelAodHook {
                 hooks++;
             } else if ("onStartedWakingUp".equals(name)) {
                 ModernHookBridge.hookBefore(method, param -> {
+                    lastWakeFromDozeUptimeMs = SystemClock.uptimeMillis();
                     clearPendingSleepOrigin("KeyguardService#onStartedWakingUp");
                     PixelUdfpsController.onDeviceWakingUp(
                             "KeyguardService#onStartedWakingUp");

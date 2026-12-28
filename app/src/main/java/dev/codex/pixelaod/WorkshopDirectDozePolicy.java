@@ -370,16 +370,38 @@ final class WorkshopDirectDozePolicy {
                 currentAs255 = 255;
             }
             // ColorOS OplusWorkShopAODLightController uses a binary dark/light ambient sensor
-            // (dark ~10 nit only in genuinely dark rooms, light ~50 nit indoors and brighter).
-            // Only force the dark bucket when isDarkEnv is false if the screen is already at a
-            // pitch-dark floor (<= low/2); clamping normal indoor brightness (< high) down to
-            // low causes an artificial 10 -> 50 nit brightness ramp 130-200ms into DOZE.
-            int darkRoomCeiling = Math.max(1, low / 2);
-            if (currentAs255 <= darkRoomCeiling) {
+            // (dark ~10 nit in dark/dim rooms, light ~50 nit indoors and brighter).
+            // Use `low` (~31/255 ≈ 14 nit) as the dark/dim ceiling when isDarkEnv is false:
+            // dark/dim rooms stay at `low` (avoiding 50 -> 10 nit flash) while normal indoor
+            // brightness (> low, e.g. 1830/8191 ≈ 57/255) starts at `high` (avoiding the
+            // artificial 10 -> 50 nit ramp 130-200ms into DOZE).
+            if (currentAs255 <= low) {
                 return low;
             }
         }
         return high;
+    }
+
+    static final long WAKE_FP_ALPHA_GRACE_MILLIS = 750L;
+    static final float STALE_AOD_FP_ALPHA_FLOOR = 0.75f;
+
+    static boolean shouldClampStaleWakeFpAlpha(
+            boolean wakingFromDoze,
+            long elapsedSinceWakeMillis,
+            boolean touchDown,
+            float requestedAlpha,
+            float lastInteractiveAlpha) {
+        if (touchDown || Float.isNaN(requestedAlpha) || Float.isInfinite(requestedAlpha)) {
+            return false;
+        }
+        boolean inWakeWindow = wakingFromDoze
+                || (elapsedSinceWakeMillis >= 0L
+                        && elapsedSinceWakeMillis <= WAKE_FP_ALPHA_GRACE_MILLIS);
+        if (!inWakeWindow || requestedAlpha < STALE_AOD_FP_ALPHA_FLOOR) {
+            return false;
+        }
+        float clamped = clampPreDozeFpBrightnessAlpha(requestedAlpha, lastInteractiveAlpha);
+        return clamped + 0.01f < requestedAlpha;
     }
 
     private static int clampBrightness255(int level) {

@@ -475,7 +475,9 @@ public class WorkshopDirectDozePolicyTest {
                 32, 72, false, 72, 8191.0f));
         assertEquals(72, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
                 32, 72, false, 56, 8191.0f));
-        assertEquals(72, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
+        assertEquals(32, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
+                32, 72, false, 32, 8191.0f));
+        assertEquals(32, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
                 32, 72, false, 25, 8191.0f));
         assertEquals(32, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
                 32, 72, false, 16, 8191.0f));
@@ -489,7 +491,7 @@ public class WorkshopDirectDozePolicyTest {
                 32, 72, false, 2788, 8191.0f));
         assertEquals(72, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
                 32, 72, false, 1830, 8191.0f));
-        assertEquals(72, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
+        assertEquals(32, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
                 32, 72, false, 800, 8191.0f));
         assertEquals(32, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
                 32, 72, false, 400, 8191.0f));
@@ -563,5 +565,21 @@ public class WorkshopDirectDozePolicyTest {
                 500, true, true, true, true,
                 WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_NORMAL,
                 false, true, true, false));
+    }
+
+    @Test
+    public void clampsStaleHighAodFpAlphaDuringWakeWindowOnly() {
+        assertTrue(WorkshopDirectDozePolicy.shouldClampStaleWakeFpAlpha(
+                true, 20L, false, 0.8f, 0.301f));
+        assertTrue(WorkshopDirectDozePolicy.shouldClampStaleWakeFpAlpha(
+                false, 120L, false, 0.8f, 0.301f));
+        assertFalse(WorkshopDirectDozePolicy.shouldClampStaleWakeFpAlpha(
+                false, 900L, false, 0.8f, 0.301f));
+        assertFalse(WorkshopDirectDozePolicy.shouldClampStaleWakeFpAlpha(
+                false, 120L, true, 0.8f, 0.301f));
+        assertFalse(WorkshopDirectDozePolicy.shouldClampStaleWakeFpAlpha(
+                false, 120L, false, 0.301f, 0.301f));
+        assertFalse(WorkshopDirectDozePolicy.shouldClampStaleWakeFpAlpha(
+                false, 120L, false, 0.8f, 0.85f));
     }
 }
