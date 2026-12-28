@@ -31,28 +31,54 @@ final class PixelUdfpsDimmedOverlayPolicy {
             boolean liveTouchDown,
             boolean primaryIconVisible,
             float primaryViewAlpha) {
+        return shouldUseDimmedOverlay(hasDimLayer, displayInDoze, aod, false,
+                liveTouchDown, primaryIconVisible, primaryViewAlpha);
+    }
+
+    static boolean shouldUseDimmedOverlay(
+            boolean hasDimLayer,
+            boolean displayInDoze,
+            boolean aod,
+            boolean interactiveOrWaking,
+            boolean liveTouchDown,
+            boolean primaryIconVisible,
+            float primaryViewAlpha) {
         if (!hasDimLayer || liveTouchDown || !primaryIconVisible) {
             return false;
         }
-        if (!aod) {
+        if (!aod || interactiveOrWaking) {
             return true;
         }
         return !displayInDoze;
     }
 
-    /**
-     * Returns true when handing off directly on Display STATE_DOZE entry while ColorOS's
-     * {@code OnScreenBrightnessUtils} has not yet received {@code onScreenTurnedOff()} and is
-     * still holding {@code OnScreenFingerprintIcon} at its 0.2 pre-DOZE floor.
-     */
+    static boolean shouldSuppressPrimaryDrawable(
+            boolean hasDimLayer,
+            boolean wantDimmedOverlay,
+            boolean liveTouchDown) {
+        return hasDimLayer && wantDimmedOverlay && !liveTouchDown;
+    }
+
     static boolean shouldPromotePrimaryAlphaOnDozeHandoff(
             boolean displayInDoze,
             boolean aod,
             boolean liveTouchDown,
             boolean primaryIconVisible,
             float primaryViewAlpha) {
+        return shouldPromotePrimaryAlphaOnDozeHandoff(displayInDoze, aod, false,
+                liveTouchDown, primaryIconVisible, primaryViewAlpha);
+    }
+
+    static boolean shouldPromotePrimaryAlphaOnDozeHandoff(
+            boolean displayInDoze,
+            boolean aod,
+            boolean interactiveOrWaking,
+            boolean liveTouchDown,
+            boolean primaryIconVisible,
+            float primaryViewAlpha) {
         return displayInDoze
                 && aod
+                && !interactiveOrWaking
                 && !liveTouchDown
                 && primaryIconVisible
                 && Float.isFinite(primaryViewAlpha)

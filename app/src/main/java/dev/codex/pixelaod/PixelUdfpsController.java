@@ -85,6 +85,8 @@ final class PixelUdfpsController {
             "onDreamingStart",
             "onScreenTurnedOff",
             "onDreamingStopped",
+            "onStartedWakingUp",
+            "onScreenTurningOn",
             "onScreenTurnedOff",
             "onScreenTurnedOn",
             "startToAnimInDream",
@@ -148,6 +150,7 @@ final class PixelUdfpsController {
     private static final ThreadLocal<Boolean> IN_PRIMARY_DRAWABLE_SWAP = new ThreadLocal<>();
     private static final ThreadLocal<Boolean> IN_PRIMARY_ALPHA_PROMOTION = new ThreadLocal<>();
     private static final AtomicBoolean DISPLAY_LISTENER_REGISTERED = new AtomicBoolean(false);
+    private static final AtomicBoolean WAKING_FROM_DOZE = new AtomicBoolean(false);
     private static final AtomicInteger LAST_OBSERVED_DISPLAY_STATE =
             new AtomicInteger(Display.STATE_UNKNOWN);
     private static final Map<ImageView, PixelUdfpsGlowOverlay> GLOW_OVERLAYS = new WeakHashMap<>();
@@ -158,6 +161,8 @@ final class PixelUdfpsController {
     private static final Map<ImageView, PixelUdfpsDimmedIconOverlay> DIMMED_OVERLAYS = new WeakHashMap<>();
     private static volatile WeakReference<Object> lastUiMech = new WeakReference<>(null);
     private static volatile float lastObservedUdfpsIconTopOnScreenPx = Float.NaN;
+    private static volatile float lastObservedUdfpsCenterXPx = Float.NaN;
+    private static volatile float lastObservedUdfpsCenterYPx = Float.NaN;
 
     private PixelUdfpsController() {
     }
@@ -177,15 +182,67 @@ final class PixelUdfpsController {
         } catch (Throwable ignored) {
             return;
         }
+        float centerX = location[0] + icon.getWidth() / 2f;
         float centerY = location[1] + icon.getHeight() / 2f;
+        if (centerX > 0f) {
+            lastObservedUdfpsCenterXPx = centerX;
+        }
         if (centerY <= 0f) {
             return;
         }
+        lastObservedUdfpsCenterYPx = centerY;
         float density = icon.getResources().getDisplayMetrics().density;
         float visualHalfHeight = Math.min(icon.getHeight() / 2f, Math.max(1f, 40f * density));
         float topPx = centerY - visualHalfHeight;
         if (topPx > 0f) {
             lastObservedUdfpsIconTopOnScreenPx = topPx;
+        }
+    }
+
+    static boolean isWakingFromDoze() {
+        return WAKING_FROM_DOZE.get();
+    }
+
+    static void onDeviceGoingToSleep(String source) {
+        WAKING_FROM_DOZE.set(false);
+    }
+
+    static void onDeviceWakingUp(String source) {
+        WAKING_FROM_DOZE.set(true);
+        Object uiMech = lastUiMech.get();
+        if (uiMech == null) {
+            return;
+        }
+        ImageView icon = findFingerprintIcon(uiMech);
+        if (icon == null) {
+            return;
+        }
+        Context ctx = icon.getContext();
+        if (ctx == null || !isReplacementEnabled(ctx)) {
+            return;
+        }
+        Runnable handoff = () -> {
+            boolean hasDimLayer = findViewField(uiMech, "dimLayer", "mDimLayer") != null;
+            boolean liveTouchDown = readBooleanField(uiMech, "isTouchDownNow");
+            if (hasDimLayer && !liveTouchDown) {
+                PixelUdfpsDrawable drawable = pixelDrawable(icon, ctx, true);
+                drawable.setSuppressedByDimmedOverlay(true);
+                icon.invalidate();
+                PixelAodHook.demotePrimaryFpAlphaForWake(icon, source);
+            }
+            applyVisualState(ctx, uiMech, source, false, false, true);
+        };
+        Handler handler = icon.getHandler();
+        if (handler != null) {
+            if (Looper.myLooper() == handler.getLooper()) {
+                handoff.run();
+            } else {
+                handler.post(handoff);
+            }
+        } else if (Looper.myLooper() == Looper.getMainLooper()) {
+            handoff.run();
+        } else {
+            MAIN.post(handoff);
         }
     }
 
@@ -246,6 +303,40 @@ final class PixelUdfpsController {
                 }
                 final Method target = method;
                 target.setAccessible(true);
+                ModernHookBridge.hookBefore(target, param -> {
+                    if (!(param.thisObject instanceof ImageView)
+                            || param.args == null || param.args.length == 0
+                            || !(param.args[0] instanceof Integer)
+                            || ((Integer) param.args[0]) != View.VISIBLE) {
+                        return;
+                    }
+                    ImageView icon = (ImageView) param.thisObject;
+                    Object uiMech = lastUiMech.get();
+                    Context ctx = icon.getContext();
+                    if (uiMech == null || ctx == null || !isReplacementEnabled(ctx)) {
+                        return;
+                    }
+                    boolean hasDimLayer = findViewField(uiMech, "dimLayer", "mDimLayer") != null;
+                    boolean liveTouchDown = readBooleanField(uiMech, "isTouchDownNow");
+                    boolean aod = isAod(uiMech);
+                    boolean displayInDoze = isDisplayInDoze(icon);
+                    boolean interactiveOrWaking = WAKING_FROM_DOZE.get()
+                            || PixelAodClockView.isDeviceInteractive(ctx);
+                    boolean wantDimmedOverlay = PixelUdfpsDimmedOverlayPolicy.shouldUseDimmedOverlay(
+                            hasDimLayer, displayInDoze, aod, interactiveOrWaking,
+                            liveTouchDown, true, icon.getAlpha());
+                    if (!PixelUdfpsDimmedOverlayPolicy.shouldSuppressPrimaryDrawable(
+                            hasDimLayer, wantDimmedOverlay, liveTouchDown)) {
+                        return;
+                    }
+                    PixelUdfpsDrawable drawable = pixelDrawable(icon, ctx, true);
+                    drawable.setSuppressedByDimmedOverlay(true);
+                    if (icon.getDrawable() != drawable) {
+                        setPrimaryImageDrawableUnchecked(icon, drawable);
+                    }
+                    showDimmedIconOverlay(icon, ctx, aod && !interactiveOrWaking,
+                            isDark(ctx), false, false);
+                });
                 ModernHookBridge.hookAfter(target, param -> {
                     if (!(param.thisObject instanceof ImageView)) {
                         return;
@@ -929,11 +1020,14 @@ final class PixelUdfpsController {
         drawable.transitionTo(primaryOutlineOnly, dark, transitionAnimate, force);
         boolean hdrEnabled = isHdrPressEffectEnabled(resolved);
         boolean primaryVisible = icon.getVisibility() == View.VISIBLE;
+        boolean interactiveOrWaking = WAKING_FROM_DOZE.get()
+                || PixelAodClockView.isDeviceInteractive(resolved);
         boolean wantDimmedOverlay = PixelUdfpsDimmedOverlayPolicy.shouldUseDimmedOverlay(
-                hasDimLayer, displayInDoze, aod,
+                hasDimLayer, displayInDoze, aod, interactiveOrWaking,
                 liveTouchDown, primaryVisible, icon.getAlpha());
         if (!wantDimmedOverlay && PixelUdfpsDimmedOverlayPolicy.shouldPromotePrimaryAlphaOnDozeHandoff(
-                displayInDoze, aod, liveTouchDown, primaryVisible, icon.getAlpha())) {
+                displayInDoze, aod, interactiveOrWaking, liveTouchDown,
+                primaryVisible, icon.getAlpha())) {
             IN_PRIMARY_ALPHA_PROMOTION.set(Boolean.TRUE);
             try {
                 PixelAodHook.promotePrimaryFpAlphaForDozeHandoff(
@@ -943,8 +1037,12 @@ final class PixelUdfpsController {
             }
         }
         boolean useDimmedOverlay = wantDimmedOverlay
-                && showDimmedIconOverlay(icon, resolved, aod, dark, animate, force);
-        drawable.setSuppressedByDimmedOverlay(useDimmedOverlay);
+                && showDimmedIconOverlay(icon, resolved, aod && !interactiveOrWaking,
+                        dark, animate, force);
+        boolean suppressPrimary = useDimmedOverlay
+                || PixelUdfpsDimmedOverlayPolicy.shouldSuppressPrimaryDrawable(
+                        hasDimLayer, wantDimmedOverlay, liveTouchDown);
+        drawable.setSuppressedByDimmedOverlay(suppressPrimary);
         drawable.setPressed(PixelUdfpsPressedVisualPolicy.primaryDrawablePressed(
                 liveTouchDown, hdrEnabled));
         if (icon.getDrawable() != drawable) {
@@ -1022,21 +1120,25 @@ final class PixelUdfpsController {
         if (icon == null || context == null) {
             return false;
         }
+        float centerX = Float.NaN;
+        float centerY = Float.NaN;
         int width = icon.getWidth();
         int height = icon.getHeight();
-        if (width <= 0 || height <= 0 || !icon.isAttachedToWindow()) {
-            return false;
+        if (width > 0 && height > 0 && icon.isAttachedToWindow()) {
+            int[] location = new int[2];
+            try {
+                icon.getLocationOnScreen(location);
+                recordObservedUdfpsIconBounds(icon);
+                centerX = location[0] + width / 2f;
+                centerY = location[1] + height / 2f;
+            } catch (Throwable ignored) {
+            }
         }
-        int[] location = new int[2];
-        try {
-            icon.getLocationOnScreen(location);
-        } catch (Throwable ignored) {
-            return false;
+        if (!(centerX > 0f && centerY > 0f)) {
+            centerX = lastObservedUdfpsCenterXPx;
+            centerY = lastObservedUdfpsCenterYPx;
         }
-        recordObservedUdfpsIconBounds(icon);
-        float centerX = location[0] + width / 2f;
-        float centerY = location[1] + height / 2f;
-        if (centerX <= 0f || centerY <= 0f) {
+        if (!(centerX > 0f && centerY > 0f)) {
             return false;
         }
         PixelUdfpsDimmedIconOverlay overlay;
@@ -1054,6 +1156,9 @@ final class PixelUdfpsController {
 
     static void onOplusDisplayStateChanged(int displayState, String source) {
         LAST_OBSERVED_DISPLAY_STATE.set(displayState);
+        if (displayState == Display.STATE_ON || displayState == Display.STATE_OFF) {
+            WAKING_FROM_DOZE.set(false);
+        }
         Object uiMech = lastUiMech.get();
         if (uiMech == null) {
             return;
@@ -1102,6 +1207,9 @@ final class PixelUdfpsController {
                         return;
                     }
                     int state = display.getState();
+                    if (state == Display.STATE_ON || state == Display.STATE_OFF) {
+                        WAKING_FROM_DOZE.set(false);
+                    }
                     int prev = LAST_OBSERVED_DISPLAY_STATE.getAndSet(state);
                     if (prev == state) {
                         return;

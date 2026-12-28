@@ -202,10 +202,21 @@ final class PanoramicAodHardwareBridge {
                 int levelOfDark = readStaticIntField(classLoader,
                         CLASS_WORKSHOP_AOD_LIGHT_CONTROLLER, "levelOfDark",
                         WorkshopDirectDozePolicy.DEFAULT_WORKSHOP_DARK_LEVEL);
+                boolean isDarkEnv = false;
+                if (param.thisObject != null) {
+                    try {
+                        Field darkField = findFieldInHierarchy(
+                                param.thisObject.getClass(), "isDarkEnv");
+                        if (darkField != null) {
+                            isDarkEnv = darkField.getBoolean(param.thisObject);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
                 int currentScreen = readCurrentScreenBrightness(ctx);
                 float maxScreen = readNormalMaxScreenBrightness(classLoader, currentScreen);
                 int clamped = WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
-                        levelOfDark, requested, false, currentScreen, maxScreen);
+                        levelOfDark, requested, isDarkEnv, currentScreen, maxScreen);
                 if (clamped < requested) {
                     param.args[0] = clamped;
                     PixelAodLog.i("clamped Workshop initial DOZE brightness"

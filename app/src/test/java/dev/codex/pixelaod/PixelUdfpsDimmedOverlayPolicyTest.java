@@ -119,4 +119,18 @@ public final class PixelUdfpsDimmedOverlayPolicyTest {
             assertTrue("mid-morph alpha sum dipped at p=" + p + " sum=" + sum, sum >= 0.999f);
         }
     }
+
+    @Test
+    public void wakingFromDozeImmediatelyHandsBackToDimmedOverlayAndBlocksAlphaPromotion() {
+        assertTrue(PixelUdfpsDimmedOverlayPolicy.shouldUseDimmedOverlay(
+                true, true, true, true, false, true, 0.8f));
+        assertFalse(PixelUdfpsDimmedOverlayPolicy.shouldPromotePrimaryAlphaOnDozeHandoff(
+                true, true, true, false, true, 0.2f));
+        assertTrue(PixelUdfpsDimmedOverlayPolicy.shouldSuppressPrimaryDrawable(
+                true, true, false));
+        assertFalse(PixelUdfpsDimmedOverlayPolicy.shouldSuppressPrimaryDrawable(
+                true, true, true));
+        assertFalse(PixelUdfpsDimmedOverlayPolicy.shouldSuppressPrimaryDrawable(
+                false, true, false));
+    }
 }

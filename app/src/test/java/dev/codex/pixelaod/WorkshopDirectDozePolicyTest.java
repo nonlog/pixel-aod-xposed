@@ -469,31 +469,99 @@ public class WorkshopDirectDozePolicyTest {
 
     @Test
     public void snapsInitialPanoramicDozeBrightnessToDiscreteDozeBuckets() {
-        // Normalized 0..255 Settings.System values inside ColorOS SystemUI.
         assertEquals(72, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
                 32, 72, false, 92, 8191.0f));
         assertEquals(72, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
                 32, 72, false, 72, 8191.0f));
-        assertEquals(32, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
+        assertEquals(72, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
                 32, 72, false, 56, 8191.0f));
-        assertEquals(32, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
+        assertEquals(72, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
                 32, 72, false, 25, 8191.0f));
+        assertEquals(32, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
+                32, 72, false, 16, 8191.0f));
         assertEquals(32, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
                 32, 72, false, 1, 8191.0f));
         assertEquals(32, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
                 32, 72, true, 92, 8191.0f));
         assertEquals(32, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
                 32, 72, true, 16, 8191.0f));
-        // Raw >255 hardware-scale brightness values still rescale cleanly.
         assertEquals(72, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
                 32, 72, false, 2788, 8191.0f));
-        assertEquals(32, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
-                32, 72, false, 1800, 8191.0f));
-        assertEquals(32, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
+        assertEquals(72, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
+                32, 72, false, 1830, 8191.0f));
+        assertEquals(72, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
                 32, 72, false, 800, 8191.0f));
+        assertEquals(32, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
+                32, 72, false, 400, 8191.0f));
         assertEquals(32, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
                 32, 72, true, 500, 8191.0f));
         assertEquals(72, WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
                 32, 72, false, -1, 8191.0f));
+    }
+
+    @Test
+    public void suppressesLockscreenStackOnlyDuringNonInteractiveAod() {
+        assertTrue(WorkshopDirectDozePolicy.shouldSuppressLockscreenStackInAod(
+                true, true, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldSuppressLockscreenStackInAod(
+                true, true, true, true));
+        assertFalse(WorkshopDirectDozePolicy.shouldSuppressLockscreenStackInAod(
+                true, true, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldSuppressLockscreenStackInAod(
+                false, true, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldSuppressLockscreenStackInAod(
+                true, false, true, false));
+    }
+
+    @Test
+    public void armsEarlyNonLockscreenAodOnlyOn2001ForceOffRace() {
+        assertTrue(WorkshopDirectDozePolicy.shouldArmEarlyNonLockscreenAodOnForceOffRace(
+                WorkshopDirectDozePolicy.MASK_OFF_IN_ANIM_END_REASON,
+                true, true, true, true, false,
+                WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_NORMAL,
+                Display.STATE_ON, true, false, false, true, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldArmEarlyNonLockscreenAodOnForceOffRace(
+                WorkshopDirectDozePolicy.MASK_OFF_IN_ANIM_END_REASON,
+                true, true, true, true, true,
+                WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_NORMAL,
+                Display.STATE_ON, true, false, false, true, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldArmEarlyNonLockscreenAodOnForceOffRace(
+                WorkshopDirectDozePolicy.MASK_OFF_IN_ANIM_END_REASON,
+                true, true, true, true, false,
+                WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_OFF_AFTER_DREAMING,
+                Display.STATE_ON, true, false, false, true, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldArmEarlyNonLockscreenAodOnForceOffRace(
+                WorkshopDirectDozePolicy.MASK_OFF_IN_ANIM_END_REASON,
+                true, true, true, true, false,
+                WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_NORMAL,
+                Display.STATE_ON, true, true, false, true, false, false));
+    }
+
+    @Test
+    public void zerosDreamingFpDelayOnlyForEligible2001DirectDoze() {
+        assertTrue(WorkshopDirectDozePolicy.shouldZeroDreamingFpDelay(
+                500, true, true, true, true,
+                WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_NORMAL,
+                false, false, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldZeroDreamingFpDelay(
+                0, true, true, true, true,
+                WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_NORMAL,
+                false, false, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldZeroDreamingFpDelay(
+                500, true, true, true, true,
+                WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_OFF_AFTER_DREAMING,
+                false, false, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldZeroDreamingFpDelay(
+                500, true, true, false, true,
+                WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_NORMAL,
+                false, false, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldZeroDreamingFpDelay(
+                500, true, true, true, true,
+                WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_NORMAL,
+                true, false, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldZeroDreamingFpDelay(
+                500, true, true, true, true,
+                WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_NORMAL,
+                false, true, true, false));
     }
 }

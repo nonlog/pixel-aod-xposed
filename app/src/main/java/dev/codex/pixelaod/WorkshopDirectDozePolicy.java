@@ -23,7 +23,7 @@ final class WorkshopDirectDozePolicy {
     static final long POST_TERMINAL_OFF_STALE_DOZE_WINDOW_MILLIS = 600L;
     static final int LOW_BATTERY_HOLD_MIN_PERCENT = 10;
     static final int PANORAMIC_SMT_HOLD_LOCKSCREEN_MILLIS = 250;
-    static final int PANORAMIC_SMT_HOLD_DESKTOP_MILLIS = 200;
+    static final int PANORAMIC_SMT_HOLD_DESKTOP_MILLIS = 260;
     static final long PANORAMIC_FORCE_OFF_DELAY_MILLIS = 50L;
     static final int DEFAULT_WORKSHOP_DARK_LEVEL = 32;
     static final int DEFAULT_WORKSHOP_LIGHT_LEVEL = 71;
@@ -72,6 +72,38 @@ final class WorkshopDirectDozePolicy {
                 && deviceDisplayState == Display.STATE_ON
                 && dreaming && !interactive && !proximityBlocked
                 && nativeAodEligible && !ambientDenied && !alreadySkippedForSession;
+    }
+
+    static boolean shouldArmEarlyNonLockscreenAodOnForceOffRace(String reason,
+            boolean moduleEnabled, boolean customAodEnabled, boolean maskHookInstalled,
+            boolean maskSuppressedInSession, boolean pixelAodReady, int aodProcessType,
+            int deviceDisplayState, boolean dreaming, boolean interactive,
+            boolean proximityBlocked, boolean nativeAodEligible, boolean ambientDenied,
+            boolean alreadySkippedForSession) {
+        return !pixelAodReady
+                && aodProcessType == PROCESS_TYPE_WORKSHOP_NORMAL
+                && shouldSkipForceOffPulse(reason, moduleEnabled, customAodEnabled,
+                        maskHookInstalled, maskSuppressedInSession, true, aodProcessType,
+                        deviceDisplayState, dreaming, interactive, proximityBlocked,
+                        nativeAodEligible, ambientDenied, alreadySkippedForSession);
+    }
+
+    static boolean shouldSuppressLockscreenStackInAod(boolean moduleEnabled,
+            boolean customAodEnabled, boolean aodActive, boolean interactiveOrWaking) {
+        return moduleEnabled && customAodEnabled && aodActive && !interactiveOrWaking;
+    }
+
+    static boolean shouldZeroDreamingFpDelay(int stockDelayMillis, boolean moduleEnabled,
+            boolean customAodEnabled, boolean panoramicChannelArmed,
+            boolean maskHookInstalled, int aodProcessType,
+            boolean interactive, boolean proximityBlocked,
+            boolean nativeAodEligible, boolean ambientDenied) {
+        return stockDelayMillis > 0
+                && moduleEnabled && customAodEnabled
+                && panoramicChannelArmed && maskHookInstalled
+                && aodProcessType == PROCESS_TYPE_WORKSHOP_NORMAL
+                && !interactive && !proximityBlocked
+                && nativeAodEligible && !ambientDenied;
     }
 
     static boolean shouldReplayForceOffFallback(boolean pending, boolean stateOnHoldActive,
@@ -337,11 +369,13 @@ final class WorkshopDirectDozePolicy {
             } else {
                 currentAs255 = 255;
             }
-            // ColorOS OLED DOZE panel quantizes DOZE_TO_DOZE brightness to discrete hardware
-            // levels (dark ~10 nit below light, light ~50 nit at/above light). Snapping
-            // intermediate/sub-floor screen brightness directly to the matching DOZE bucket
-            // eliminates the sudden snap when ON_TO_DOZE transitions to DOZE_TO_DOZE.
-            if (currentAs255 < high) {
+            // ColorOS OplusWorkShopAODLightController uses a binary dark/light ambient sensor
+            // (dark ~10 nit only in genuinely dark rooms, light ~50 nit indoors and brighter).
+            // Only force the dark bucket when isDarkEnv is false if the screen is already at a
+            // pitch-dark floor (<= low/2); clamping normal indoor brightness (< high) down to
+            // low causes an artificial 10 -> 50 nit brightness ramp 130-200ms into DOZE.
+            int darkRoomCeiling = Math.max(1, low / 2);
+            if (currentAs255 <= darkRoomCeiling) {
                 return low;
             }
         }
