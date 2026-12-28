@@ -1,6 +1,8 @@
 package dev.codex.pixelaod;
 
 import android.content.Context;
+import android.graphics.Color;
+import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.LayerDrawable;
 import android.os.Handler;
@@ -12,6 +14,11 @@ import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
 
@@ -275,18 +282,7 @@ final class LockscreenStackAodTransitionController {
                 enforceHiddenIfNeeded(target);
                 return;
             }
-            long waitedMs = Math.max(0L, SystemClock.uptimeMillis() - phaseStartUptimeMs);
-            if (wakeTransitionReady
-                    && waitedMs >= LockscreenStackAodTransitionPolicy
-                            .WAKE_WALLPAPER_HEAD_START_MILLIS) {
-                beginWakeFadeInternal(
-                        target,
-                        LockscreenStackAodTransitionPolicy.WAKE_START_ALPHA,
-                        LockscreenStackAodTransitionPolicy.WAKE_FADE_DURATION_MILLIS,
-                        "wake-gate-released:" + reason);
-            } else {
-                scheduleWakeRevealAfterHeadStart(target, "wake-gate-released:" + reason);
-            }
+            scheduleWakeRevealAfterHeadStart(target, "wake-gate-released:" + reason);
         });
     }
 
@@ -679,16 +675,157 @@ final class LockscreenStackAodTransitionController {
             if (target.getVisibility() == View.VISIBLE) {
                 applyManagedVisibility(target, View.INVISIBLE);
             }
+            int clearedBlurs = clearStaleStackBlurRegions(target);
             invalidateStackBlurChildren(target);
             if (target.getParent() instanceof View) {
                 ((View) target.getParent()).invalidate();
             }
+            final int gen = generation;
+            final View followUpTarget = target;
+            MAIN.postDelayed(() -> {
+                if (gen == generation
+                        && mode == LockscreenStackAodTransitionPolicy.Mode.AOD_HIDDEN) {
+                    View live = resolveStackWithFallback(followUpTarget);
+                    if (live != null) {
+                        int lateCleared = clearStaleStackBlurRegions(live);
+                        if (lateCleared > 0) {
+                            PixelAodLog.i("cleared late stale stack blur regions count="
+                                    + lateCleared);
+                        }
+                    }
+                }
+            }, 32L);
+            PixelAodLog.i("committed lockscreen notification stack AOD_HIDDEN"
+                    + " hasStack=true clearedBlurs=" + clearedBlurs
+                    + " reason=" + reason);
+            return;
         } else {
             managedHidden = true;
         }
         PixelAodLog.i("committed lockscreen notification stack AOD_HIDDEN"
-                + " hasStack=" + (target != null)
-                + " reason=" + reason);
+                + " hasStack=false reason=" + reason);
+    }
+
+    private static volatile boolean blurAggregatorResolved;
+    private static Field vriBlurAggregatorField;
+    private static Field aggDrawablesField;
+    private static Method aggOnUpdatedMethod;
+    private static Field blurRectField;
+    private static Method blurSetRadiusMethod;
+    private static Method blurSetAlphaMethod;
+    private static Method blurSetColorMethod;
+    private static Method viewGetVriMethod;
+
+    private static void resolveBlurAggregatorHandles(View stack) {
+        if (blurAggregatorResolved || stack == null) {
+            return;
+        }
+        blurAggregatorResolved = true;
+        try {
+            viewGetVriMethod = View.class.getDeclaredMethod("getViewRootImpl");
+            viewGetVriMethod.setAccessible(true);
+            Object vri = viewGetVriMethod.invoke(stack);
+            if (vri == null) {
+                blurAggregatorResolved = false;
+                return;
+            }
+            Class<?> blurCls = Class.forName(
+                    "com.android.internal.graphics.drawable.BackgroundBlurDrawable");
+            Class<?> aggCls = Class.forName(
+                    "com.android.internal.graphics.drawable.BackgroundBlurDrawable$Aggregator");
+            for (Field f : vri.getClass().getDeclaredFields()) {
+                if (aggCls.isAssignableFrom(f.getType())) {
+                    f.setAccessible(true);
+                    vriBlurAggregatorField = f;
+                    break;
+                }
+            }
+            for (Field f : aggCls.getDeclaredFields()) {
+                if (Collection.class.isAssignableFrom(f.getType())) {
+                    f.setAccessible(true);
+                    aggDrawablesField = f;
+                    break;
+                }
+            }
+            aggOnUpdatedMethod = aggCls.getDeclaredMethod("onBlurDrawableUpdated", blurCls);
+            aggOnUpdatedMethod.setAccessible(true);
+            blurRectField = blurCls.getDeclaredField("mRect");
+            blurRectField.setAccessible(true);
+            blurSetRadiusMethod = blurCls.getMethod("setBlurRadius", int.class);
+            blurSetRadiusMethod.setAccessible(true);
+            blurSetAlphaMethod = blurCls.getMethod("setAlpha", int.class);
+            blurSetAlphaMethod.setAccessible(true);
+            blurSetColorMethod = blurCls.getMethod("setColor", int.class);
+            blurSetColorMethod.setAccessible(true);
+        } catch (Throwable t) {
+            PixelAodLog.log("failed to resolve ViewRootImpl blur aggregator handles", t);
+        }
+    }
+
+    private static int clearStaleStackBlurRegions(View stack) {
+        if (stack == null) {
+            return 0;
+        }
+        resolveBlurAggregatorHandles(stack);
+        if (viewGetVriMethod == null || vriBlurAggregatorField == null
+                || aggDrawablesField == null || blurRectField == null
+                || blurSetRadiusMethod == null || blurSetAlphaMethod == null) {
+            return 0;
+        }
+        int cleared = 0;
+        try {
+            Object vri = viewGetVriMethod.invoke(stack);
+            if (vri == null) {
+                return 0;
+            }
+            Object agg = vriBlurAggregatorField.get(vri);
+            if (agg == null) {
+                return 0;
+            }
+            List<Object> snapshot;
+            synchronized (agg) {
+                Object rawDrawables = aggDrawablesField.get(agg);
+                if (!(rawDrawables instanceof Collection<?>)) {
+                    return 0;
+                }
+                snapshot = new ArrayList<>((Collection<?>) rawDrawables);
+            }
+            View root = stack.getRootView();
+            int rootH = root != null && root.getHeight() > 0 ? root.getHeight() : 3200;
+            for (Object drawable : snapshot) {
+                if (drawable == null) {
+                    continue;
+                }
+                Object rectObj = blurRectField.get(drawable);
+                if (!(rectObj instanceof RectF)) {
+                    continue;
+                }
+                RectF rect = (RectF) rectObj;
+                if (rect.isEmpty()) {
+                    continue;
+                }
+                // Skip full-screen shade backdrop blur; only clear card/header/shelf regions.
+                if (rect.height() >= rootH * 0.85f) {
+                    continue;
+                }
+                blurSetAlphaMethod.invoke(drawable, 0);
+                blurSetRadiusMethod.invoke(drawable, 0);
+                if (blurSetColorMethod != null) {
+                    blurSetColorMethod.invoke(drawable, Color.TRANSPARENT);
+                }
+                rect.setEmpty();
+                if (aggOnUpdatedMethod != null) {
+                    aggOnUpdatedMethod.invoke(agg, drawable);
+                }
+                cleared++;
+            }
+            if (cleared > 0 && root != null) {
+                root.invalidate();
+            }
+        } catch (Throwable t) {
+            PixelAodLog.log("failed to clear stale stack blur regions", t);
+        }
+        return cleared;
     }
 
     private static void enforceHiddenIfNeeded(View stack) {
