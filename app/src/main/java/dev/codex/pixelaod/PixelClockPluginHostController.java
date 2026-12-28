@@ -310,6 +310,20 @@ final class PixelClockPluginHostController {
         return best != null ? best.host.peekForegroundBottomInWindow() : 0;
     }
 
+    static View findActivePrimaryHostView() {
+        HostRecord best = null;
+        for (HostRecord record : snapshotRecords()) {
+            if (record == null || record.host.getParent() != record.root
+                    || !PrimaryDisplayPolicy.isPrimary(record.root)) {
+                continue;
+            }
+            if (best == null || record.generation > best.generation) {
+                best = record;
+            }
+        }
+        return best != null ? best.host : null;
+    }
+
     static int desiredLockscreenNotificationTopInWindowPx() {
         HostRecord best = null;
         for (HostRecord record : snapshotRecords()) {

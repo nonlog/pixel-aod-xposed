@@ -28,34 +28,59 @@ public class LockscreenStackAodTransitionPolicyTest {
     }
 
     @Test
-    public void sleepFadeHoldsInitialDreamBindWindowThenDecaysToBlurReleaseFloor() {
-        assertEquals(1.0f,
-                LockscreenStackAodTransitionPolicy.computeSleepFadeMultiplier(0L),
+    public void sleepVeilDarkensOpaqueCardsUniformlyThenReleasesBlurUnderOpaqueBlack() {
+        assertEquals(0.0f,
+                LockscreenStackAodTransitionPolicy.computeSleepVeilAlpha(0L),
+                0.0001f);
+        assertEquals(0.0f,
+                LockscreenStackAodTransitionPolicy.computeSleepVeilAlpha(
+                        LockscreenStackAodTransitionPolicy.SLEEP_VEIL_LEAD_DELAY_MILLIS),
                 0.0001f);
         assertEquals(1.0f,
-                LockscreenStackAodTransitionPolicy.computeSleepFadeMultiplier(
-                        LockscreenStackAodTransitionPolicy.SLEEP_FADE_LEAD_DELAY_MILLIS),
+                LockscreenStackAodTransitionPolicy.computeSleepStackMultiplier(0L, true),
                 0.0001f);
-        assertFalse(LockscreenStackAodTransitionPolicy.hasSleepFadeReachedBlurRelease(120L));
+        assertFalse(LockscreenStackAodTransitionPolicy.hasSleepVeilReachedOpaqueBlack(120L));
 
-        long midElapsed = (LockscreenStackAodTransitionPolicy.SLEEP_FADE_LEAD_DELAY_MILLIS
-                + LockscreenStackAodTransitionPolicy.SLEEP_FADE_DURATION_MILLIS) / 2L;
-        float mid = LockscreenStackAodTransitionPolicy.computeSleepFadeMultiplier(midElapsed);
-        assertTrue("mid sleep alpha should sit near 0.50", mid > 0.45f && mid < 0.55f);
+        long midElapsed = (LockscreenStackAodTransitionPolicy.SLEEP_VEIL_LEAD_DELAY_MILLIS
+                + LockscreenStackAodTransitionPolicy.SLEEP_VEIL_DURATION_MILLIS) / 2L;
+        float midVeil = LockscreenStackAodTransitionPolicy.computeSleepVeilAlpha(midElapsed);
+        assertTrue(midVeil > 0.45f && midVeil < 0.55f);
+        assertEquals(1.0f,
+                LockscreenStackAodTransitionPolicy.computeSleepStackMultiplier(midElapsed, true),
+                0.0001f);
+        assertEquals(1.0f,
+                LockscreenStackAodTransitionPolicy.computeSleepStackMultiplier(
+                        LockscreenStackAodTransitionPolicy.SLEEP_VEIL_DURATION_MILLIS - 1L, true),
+                0.0001f);
 
-        float late = LockscreenStackAodTransitionPolicy.computeSleepFadeMultiplier(300L);
-        assertTrue("late sleep alpha should taper smoothly toward zero", late > 0.02f && late < 0.15f);
-
-        // End of fade clamps at > 0f and <= 0.01f so ViewGroup dispatches draw() to disable blur.
-        float terminal = LockscreenStackAodTransitionPolicy.computeSleepFadeMultiplier(
-                LockscreenStackAodTransitionPolicy.SLEEP_FADE_DURATION_MILLIS);
+        assertEquals(1.0f,
+                LockscreenStackAodTransitionPolicy.computeSleepVeilAlpha(
+                        LockscreenStackAodTransitionPolicy.SLEEP_VEIL_DURATION_MILLIS),
+                0.0001f);
+        assertTrue(LockscreenStackAodTransitionPolicy.hasSleepVeilReachedOpaqueBlack(
+                LockscreenStackAodTransitionPolicy.SLEEP_VEIL_DURATION_MILLIS));
+        float terminalStack = LockscreenStackAodTransitionPolicy.computeSleepStackMultiplier(
+                LockscreenStackAodTransitionPolicy.SLEEP_VEIL_DURATION_MILLIS, true);
         assertEquals(LockscreenStackAodTransitionPolicy.BLUR_RELEASE_DRAW_ALPHA,
-                terminal, 0.0001f);
-        assertTrue(terminal > 0.0f && terminal <= 0.01f);
-        assertTrue(LockscreenStackAodTransitionPolicy.hasSleepFadeReachedBlurRelease(
-                LockscreenStackAodTransitionPolicy.SLEEP_FADE_DURATION_MILLIS));
+                terminalStack, 0.0001f);
+        assertTrue(terminalStack > 0.0f && terminalStack <= 0.01f);
         assertEquals(0, LockscreenStackAodTransitionPolicy.resolveFrostedDrawableAlpha(
                 255, LockscreenStackAodTransitionPolicy.BLUR_RELEASE_DRAW_ALPHA));
+    }
+
+    @Test
+    public void rapidSleepAbortReversesPartialVeilSmoothlyBackToZero() {
+        long duration = LockscreenStackAodTransitionPolicy.WAKE_RAPID_REVERSE_DURATION_MILLIS;
+        assertEquals(0.6f,
+                LockscreenStackAodTransitionPolicy.computeWakeVeilReverseAlpha(0.6f, 0L, duration),
+                0.0001f);
+        float mid = LockscreenStackAodTransitionPolicy.computeWakeVeilReverseAlpha(
+                0.6f, duration / 2L, duration);
+        assertTrue(mid > 0.25f && mid < 0.35f);
+        assertEquals(0.0f,
+                LockscreenStackAodTransitionPolicy.computeWakeVeilReverseAlpha(
+                        0.6f, duration, duration),
+                0.0001f);
     }
 
     @Test
@@ -78,6 +103,8 @@ public class LockscreenStackAodTransitionPolicyTest {
                 LockscreenStackAodTransitionPolicy.Mode.SLEEP_FADING, true));
         assertFalse(LockscreenStackAodTransitionPolicy.shouldBlockExternalVisible(
                 LockscreenStackAodTransitionPolicy.Mode.WAKE_FADING, true));
+        assertFalse(LockscreenStackAodTransitionPolicy.shouldBlockExternalVisible(
+                LockscreenStackAodTransitionPolicy.Mode.WAKE_VEIL_REVERSING, true));
         assertTrue(LockscreenStackAodTransitionPolicy.shouldBlockExternalVisible(
                 LockscreenStackAodTransitionPolicy.Mode.AOD_HIDDEN, false));
         assertTrue(LockscreenStackAodTransitionPolicy.shouldBlockExternalVisible(
