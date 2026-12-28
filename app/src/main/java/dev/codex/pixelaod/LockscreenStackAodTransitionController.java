@@ -20,10 +20,9 @@ import java.util.WeakHashMap;
  * transitions so:
  * <ul>
  *   <li>2002 Lockscreen sleep matches {@code main v0.1.82}: cards never linger or fade out over
- *       the darkening wallpaper. On frame 0, the stack drops immediately to
- *       {@code BLUR_RELEASE_DRAW_ALPHA} (0.008f) with frosted/blur drawables zeroed so
- *       {@code Card.drawInRow} invokes {@code releaseCardBlur()}, then commits {@code AOD_HIDDEN}
- *       ({@code INVISIBLE}, {@code alpha=0}) on the very next Choreographer frame (~8ms).</li>
+ *       the darkening wallpaper. On frame 0, tracked frosted/blur drawables are zeroed and the
+ *       stack commits {@code AOD_HIDDEN} ({@code INVISIBLE}, {@code alpha=0}) immediately so no
+ *       blur ghost pops back during {@code LOCKSCREEN -> DOZING}.</li>
  *   <li>Wake from AOD holds the stack strictly hidden in {@code WAKE_HOLD} while the display is
  *       still in DOZE, while UDFPS auth overlay is active ({@code blocksPixelContent()}), or
  *       while a finger is down on the fingerprint sensor. Only once those gates clear on an
@@ -36,7 +35,7 @@ import java.util.WeakHashMap;
 final class LockscreenStackAodTransitionController {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final String NSSL_CLASS_SUFFIX = "NotificationStackScrollLayout";
-    private static final int MAX_VIEW_TRAVERSAL_DEPTH = 6;
+    private static final int MAX_VIEW_TRAVERSAL_DEPTH = 12;
     private static final int MAX_ROOT_LOOKUP_DEPTH = 14;
     private static final long DEFERRED_WAKE_RECHECK_MILLIS = 140L;
 
@@ -125,16 +124,11 @@ final class LockscreenStackAodTransitionController {
             }
             cancelFrameLoop();
             generation++;
-            final int gen = generation;
             directGoneActive = false;
             wakeHeadStartScheduled = false;
             wakeTransitionReady = false;
             sleepAodSettled = !fromLockscreen;
 
-            boolean visibleAndShown = target != null
-                    && target.getVisibility() == View.VISIBLE
-                    && target.isShown()
-                    && target.getAlpha() > 0.02f;
             if (target != null && mode == LockscreenStackAodTransitionPolicy.Mode.IDLE) {
                 systemWantedVisibility = target.getVisibility();
                 float liveAlpha = target.getAlpha();
@@ -142,12 +136,6 @@ final class LockscreenStackAodTransitionController {
                         && liveAlpha > 0.05f)
                         ? LockscreenStackAodTransitionPolicy.clamp01(liveAlpha)
                         : 1.0f;
-            }
-
-            if (LockscreenStackAodTransitionPolicy.shouldRunBlurReleaseFrameOnSleep(
-                    true, true, fromLockscreen, visibleAndShown)) {
-                beginBlurReleaseSleepInternal(target, gen, reason);
-                return;
             }
 
             commitAodHiddenInternal(target, "immediate-sleep-hide:" + reason);
@@ -175,15 +163,6 @@ final class LockscreenStackAodTransitionController {
             }
             if (mode == LockscreenStackAodTransitionPolicy.Mode.AOD_HIDDEN) {
                 enforceHiddenIfNeeded(target);
-                return;
-            }
-            if (isLockscreenProcess2002
-                    && target != null
-                    && target.getVisibility() == View.VISIBLE
-                    && target.isShown()
-                    && target.getAlpha() > 0.02f) {
-                onStartedGoingToSleep(ctx, target, true, reason);
-                sleepAodSettled = true;
                 return;
             }
             commitAodHiddenInternal(target, reason);
@@ -482,37 +461,6 @@ final class LockscreenStackAodTransitionController {
         });
     }
 
-    private static void beginBlurReleaseSleepInternal(View target, int gen, String reason) {
-        mode = LockscreenStackAodTransitionPolicy.Mode.SLEEP_BLUR_RELEASE;
-        currentMultiplier = LockscreenStackAodTransitionPolicy.BLUR_RELEASE_DRAW_ALPHA;
-        float desired = LockscreenStackAodTransitionPolicy.clamp01(
-                savedBaseAlpha * currentMultiplier);
-        if (target != null) {
-            scaleTrackedFrostedDrawables(target, 0.0f);
-            applyManagedAlpha(target, desired);
-            invalidateStackBlurChildren(target);
-        }
-        PixelAodLog.i("started 1-frame lockscreen notification stack blur-release sleep"
-                + " alpha=" + desired
-                + " reason=" + reason);
-        Choreographer.getInstance().postFrameCallback(frameTimeNanos -> MAIN.post(() -> {
-            if (gen == generation
-                    && mode == LockscreenStackAodTransitionPolicy.Mode.SLEEP_BLUR_RELEASE) {
-                commitAodHiddenInternal(
-                        resolveStackWithFallback(target),
-                        "blur-release-frame-complete:" + reason);
-            }
-        }));
-        MAIN.postDelayed(() -> {
-            if (gen == generation
-                    && mode == LockscreenStackAodTransitionPolicy.Mode.SLEEP_BLUR_RELEASE) {
-                commitAodHiddenInternal(
-                        resolveStackWithFallback(target),
-                        "blur-release-safety:" + reason);
-            }
-        }, LockscreenStackAodTransitionPolicy.SLEEP_BLUR_RELEASE_SAFETY_MILLIS);
-    }
-
     private static void onWakeHoldMaxWaitTick(int gen, View targetRef) {
         if (gen != generation
                 || mode != LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD
@@ -730,6 +678,10 @@ final class LockscreenStackAodTransitionController {
             applyManagedAlpha(target, 0.0f);
             if (target.getVisibility() == View.VISIBLE) {
                 applyManagedVisibility(target, View.INVISIBLE);
+            }
+            invalidateStackBlurChildren(target);
+            if (target.getParent() instanceof View) {
+                ((View) target.getParent()).invalidate();
             }
         } else {
             managedHidden = true;
