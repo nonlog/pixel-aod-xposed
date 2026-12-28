@@ -1036,13 +1036,13 @@ final class PixelUdfpsController {
                 IN_PRIMARY_ALPHA_PROMOTION.remove();
             }
         }
-        boolean useDimmedOverlay = wantDimmedOverlay
+        boolean overlayShown = wantDimmedOverlay
                 && showDimmedIconOverlay(icon, resolved, aod && !interactiveOrWaking,
                         dark, animate, force);
-        boolean suppressPrimary = useDimmedOverlay
+        boolean useDimmedOverlay = overlayShown
                 || PixelUdfpsDimmedOverlayPolicy.shouldSuppressPrimaryDrawable(
                         hasDimLayer, wantDimmedOverlay, liveTouchDown);
-        drawable.setSuppressedByDimmedOverlay(suppressPrimary);
+        drawable.setSuppressedByDimmedOverlay(useDimmedOverlay);
         drawable.setPressed(PixelUdfpsPressedVisualPolicy.primaryDrawablePressed(
                 liveTouchDown, hdrEnabled));
         if (icon.getDrawable() != drawable) {
