@@ -901,14 +901,25 @@ final class PixelUdfpsController {
         boolean transitionAnimate = !hasDimLayer && animate && !(force && drawable.isOutlineOnly() == aod);
         drawable.transitionTo(primaryOutlineOnly, dark, transitionAnimate, force);
         boolean hdrEnabled = isHdrPressEffectEnabled(resolved);
-        boolean useDimmedOverlay = updateDimmedIconOverlay(
-                uiMech, icon, resolved, hasDimLayer, displayInDoze, aod,
-                liveTouchDown, dark, animate, force);
+        boolean primaryVisible = icon.getVisibility() == View.VISIBLE;
+        boolean wantDimmedOverlay = PixelUdfpsDimmedOverlayPolicy.shouldUseDimmedOverlay(
+                hasDimLayer, displayInDoze, aod,
+                liveTouchDown, primaryVisible, icon.getAlpha());
+        boolean useDimmedOverlay = wantDimmedOverlay
+                && showDimmedIconOverlay(icon, resolved, aod, dark, animate, force);
         drawable.setSuppressedByDimmedOverlay(useDimmedOverlay);
         drawable.setPressed(PixelUdfpsPressedVisualPolicy.primaryDrawablePressed(
                 liveTouchDown, hdrEnabled));
         if (icon.getDrawable() != drawable) {
             setPrimaryImageDrawableUnchecked(icon, drawable);
+        }
+        if (!useDimmedOverlay) {
+            if (PixelUdfpsDimmedOverlayPolicy.shouldDeferOverlayHideForAodHandoff(
+                    aod, liveTouchDown, primaryVisible)) {
+                hideDimmedIconOverlaySynchronized(icon);
+            } else {
+                hideDimmedIconOverlay(icon);
+            }
         }
         ImageView pressedIcon = findPressedIcon(uiMech);
         dispatchViewOperation(pressedIcon, source + "#pressed", () -> {
@@ -969,43 +980,26 @@ final class PixelUdfpsController {
         }
     }
 
-    private static boolean updateDimmedIconOverlay(Object uiMech, ImageView icon,
-            Context context, boolean hasDimLayer, boolean displayInDoze, boolean aod,
-            boolean liveTouchDown, boolean dark,
-            boolean animate, boolean refreshColors) {
-        if (uiMech == null || icon == null || context == null) {
-            return false;
-        }
-        boolean primaryVisible = icon.getVisibility() == View.VISIBLE;
-        if (!PixelUdfpsDimmedOverlayPolicy.shouldUseDimmedOverlay(
-                hasDimLayer, displayInDoze, aod,
-                liveTouchDown, primaryVisible, icon.getAlpha())) {
-            if (PixelUdfpsDimmedOverlayPolicy.shouldDeferOverlayHideForAodHandoff(
-                    aod, liveTouchDown, primaryVisible)) {
-                hideDimmedIconOverlayAfterNextFrame(icon);
-            } else {
-                hideDimmedIconOverlay(icon);
-            }
+    private static boolean showDimmedIconOverlay(ImageView icon, Context context,
+            boolean aod, boolean dark, boolean animate, boolean refreshColors) {
+        if (icon == null || context == null) {
             return false;
         }
         int width = icon.getWidth();
         int height = icon.getHeight();
         if (width <= 0 || height <= 0 || !icon.isAttachedToWindow()) {
-            hideDimmedIconOverlay(icon);
             return false;
         }
         int[] location = new int[2];
         try {
             icon.getLocationOnScreen(location);
         } catch (Throwable ignored) {
-            hideDimmedIconOverlay(icon);
             return false;
         }
         recordObservedUdfpsIconBounds(icon);
         float centerX = location[0] + width / 2f;
         float centerY = location[1] + height / 2f;
         if (centerX <= 0f || centerY <= 0f) {
-            hideDimmedIconOverlay(icon);
             return false;
         }
         PixelUdfpsDimmedIconOverlay overlay;
@@ -1066,7 +1060,7 @@ final class PixelUdfpsController {
         }
     }
 
-    private static void hideDimmedIconOverlayAfterNextFrame(ImageView icon) {
+    private static void hideDimmedIconOverlaySynchronized(ImageView icon) {
         if (icon == null) {
             return;
         }
@@ -1075,7 +1069,7 @@ final class PixelUdfpsController {
             overlay = DIMMED_OVERLAYS.get(icon);
         }
         if (overlay != null) {
-            overlay.hideAfterNextFrame(icon);
+            overlay.hideSynchronizedWithPrimaryDraw(icon);
         }
     }
 

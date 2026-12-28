@@ -28,9 +28,9 @@ final class PixelUdfpsDrawable extends Drawable {
     private static final float AOD_STROKE_WIDTH = 2f;
     private static final float AOD_DASH_LENGTH = 4f;
     private static final float AOD_DASH_GAP = 4.5f;
-    private static final long TRANSITION_DURATION_MS = 420L;
+    private static final long TRANSITION_DURATION_MS = 280L;
     private static final PathInterpolator TRANSITION_INTERPOLATOR =
-            new PathInterpolator(0.2f, 0f, 0f, 1f);
+            new PathInterpolator(0.4f, 0f, 0.2f, 1f);
 
     private final Context context;
     private final float density;
@@ -247,25 +247,29 @@ final class PixelUdfpsDrawable extends Drawable {
             return;
         }
         float progress = clamp(outlineProgress);
-        float normalProgress = 1f - progress;
-        if (normalProgress > 0f) {
+        float normalAlpha = normalLayerAlphaFactor(progress);
+        float dashedAlpha = dashedLayerAlphaFactor(progress);
+        if (normalAlpha > 0f) {
             backgroundPaint.setColor(backgroundColor);
-            backgroundPaint.setAlpha(modulatedAlpha(backgroundColor, normalProgress));
+            backgroundPaint.setAlpha(modulatedAlpha(backgroundColor, normalAlpha));
             canvas.drawCircle(centerX, centerY, backgroundRadius, backgroundPaint);
         }
-        int foreground = blendArgb(normalForegroundColor, Color.WHITE, progress);
         float strokeWidth = lerp(normalStrokeWidth, aodStrokeWidth, progress);
-        solidPaint.setColor(foreground);
-        solidPaint.setStrokeWidth(strokeWidth);
-        solidPaint.setAlpha(modulatedAlpha(foreground, normalProgress));
-        if (solidPaint.getAlpha() > 0) {
-            canvas.drawPath(drawPath, solidPaint);
+        if (normalAlpha > 0f) {
+            solidPaint.setColor(normalForegroundColor);
+            solidPaint.setStrokeWidth(strokeWidth);
+            solidPaint.setAlpha(modulatedAlpha(normalForegroundColor, normalAlpha));
+            if (solidPaint.getAlpha() > 0) {
+                canvas.drawPath(drawPath, solidPaint);
+            }
         }
-        dashedPaint.setColor(foreground);
-        dashedPaint.setStrokeWidth(strokeWidth);
-        dashedPaint.setAlpha(modulatedAlpha(foreground, progress));
-        if (dashedPaint.getAlpha() > 0) {
-            canvas.drawPath(drawPath, dashedPaint);
+        if (dashedAlpha > 0f) {
+            dashedPaint.setColor(Color.WHITE);
+            dashedPaint.setStrokeWidth(strokeWidth);
+            dashedPaint.setAlpha(modulatedAlpha(Color.WHITE, dashedAlpha));
+            if (dashedPaint.getAlpha() > 0) {
+                canvas.drawPath(drawPath, dashedPaint);
+            }
         }
     }
 
@@ -343,6 +347,14 @@ final class PixelUdfpsDrawable extends Drawable {
 
     private static float lerp(float from, float to, float progress) {
         return from + (to - from) * progress;
+    }
+
+    static float normalLayerAlphaFactor(float outlineProgress) {
+        return clamp(1f - clamp(outlineProgress) * 1.15f);
+    }
+
+    static float dashedLayerAlphaFactor(float outlineProgress) {
+        return clamp(clamp(outlineProgress) * 1.25f);
     }
 
     private static float clamp(float value) {

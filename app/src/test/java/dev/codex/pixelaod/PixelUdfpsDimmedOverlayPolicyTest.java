@@ -60,4 +60,18 @@ public final class PixelUdfpsDimmedOverlayPolicyTest {
         assertEquals(1.0f, PixelUdfpsDimmedOverlayPolicy.overlayTargetAlpha(false), 0.0001f);
         assertEquals(0.8f, PixelUdfpsDimmedOverlayPolicy.overlayTargetAlpha(true), 0.0001f);
     }
+
+    @Test
+    public void drawableMorphCurveClearsDiscEarlyAndAvoidsMidTransitionDip() {
+        assertEquals(1.0f, PixelUdfpsDrawable.normalLayerAlphaFactor(0.0f), 0.0001f);
+        assertEquals(0.0f, PixelUdfpsDrawable.dashedLayerAlphaFactor(0.0f), 0.0001f);
+        assertEquals(0.0f, PixelUdfpsDrawable.normalLayerAlphaFactor(0.90f), 0.0001f);
+        assertEquals(1.0f, PixelUdfpsDrawable.dashedLayerAlphaFactor(0.80f), 0.0001f);
+        for (int i = 0; i <= 20; i++) {
+            float p = i / 20f;
+            float sum = PixelUdfpsDrawable.normalLayerAlphaFactor(p)
+                    + PixelUdfpsDrawable.dashedLayerAlphaFactor(p);
+            assertTrue("mid-morph alpha sum dipped at p=" + p + " sum=" + sum, sum >= 0.999f);
+        }
+    }
 }

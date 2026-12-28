@@ -5,7 +5,9 @@ import android.graphics.PixelFormat;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.AttachedSurfaceControl;
 import android.view.Gravity;
+import android.view.SurfaceControl;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.animation.PathInterpolator;
@@ -21,7 +23,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * z-order by window title so {@code OnScreenFingerprintIcon} always sits above
  * {@code OnScreenFingerprintDimLayer}. Keeping the overlay alive through the pre-DOZE transition
  * lets the lockscreen filled circle morph smoothly in-place into the white dashed AOD outline
- * below DimLayer and hand off cleanly once DimLayer is gone and steady DOZE alpha has landed.</p>
+ * below DimLayer and hand off atomically via {@link AttachedSurfaceControl#applyTransactionOnDraw}
+ * once steady DOZE lands (zero double-draw flash and zero blank frame).</p>
  */
 final class PixelUdfpsDimmedIconOverlay {
     private static final int[] WINDOW_TYPES = { 2024, 2027, 2026, 2017, 2038 };
@@ -33,8 +36,10 @@ final class PixelUdfpsDimmedIconOverlay {
                     | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
                     | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED;
     private static final String WINDOW_TITLE = "PixelUdfpsDimmedIcon";
-    private static final long ALPHA_TRANSITION_DURATION_MS = 240L;
-    private static final PathInterpolator ALPHA_INTERPOLATOR = new PathInterpolator(0.2f, 0f, 0f, 1f);
+    private static final long ALPHA_TRANSITION_DURATION_MS = 280L;
+    private static final long SURFACE_TEARDOWN_DELAY_MS = 64L;
+    private static final PathInterpolator ALPHA_INTERPOLATOR =
+            new PathInterpolator(0.4f, 0f, 0.2f, 1f);
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicInteger visibilityGeneration = new AtomicInteger();
@@ -44,6 +49,7 @@ final class PixelUdfpsDimmedIconOverlay {
     private WindowManager.LayoutParams layoutParams;
     private boolean added;
     private volatile boolean activeRequested;
+    private volatile boolean surfaceHiddenByTransaction;
     private int lastX = Integer.MIN_VALUE;
     private int lastY = Integer.MIN_VALUE;
     private int lastSize = -1;
@@ -91,7 +97,8 @@ final class PixelUdfpsDimmedIconOverlay {
                     PixelAodLog.log("Pixel UDFPS dimmed icon layout update failed", throwable);
                 }
             }
-            boolean wasVisible = view.getVisibility() == View.VISIBLE;
+            boolean wasHiddenByTx = surfaceHiddenByTransaction;
+            boolean wasVisible = view.getVisibility() == View.VISIBLE && !wasHiddenByTx;
             boolean morphOnWake = !wasVisible && !outlineOnly && animate && drawable.isOutlineOnly();
             boolean shouldAnimate = animate && (wasVisible || morphOnWake);
             float targetAlpha = PixelUdfpsDimmedOverlayPolicy.overlayTargetAlpha(outlineOnly);
@@ -101,12 +108,18 @@ final class PixelUdfpsDimmedIconOverlay {
             view.animate().cancel();
             if (shouldAnimate && SystemAnimationScalePolicy.shouldAnimate(true)
                     && Math.abs(view.getAlpha() - targetAlpha) > 0.005f) {
-                view.animate().alpha(targetAlpha).setDuration(ALPHA_TRANSITION_DURATION_MS).setInterpolator(ALPHA_INTERPOLATOR).start();
+                view.animate().alpha(targetAlpha)
+                        .setDuration(ALPHA_TRANSITION_DURATION_MS)
+                        .setInterpolator(ALPHA_INTERPOLATOR)
+                        .start();
             } else if (Float.compare(view.getAlpha(), targetAlpha) != 0) {
                 view.setAlpha(targetAlpha);
             }
             if (view.getVisibility() != View.VISIBLE) {
+                surfaceHiddenByTransaction = false;
                 view.setVisibility(View.VISIBLE);
+            } else if (wasHiddenByTx) {
+                restoreSurfaceVisibilityOnMain();
             }
         });
     }
@@ -117,21 +130,97 @@ final class PixelUdfpsDimmedIconOverlay {
         runOnMain(() -> hideOnMainIfCurrent(token));
     }
 
-    void hideAfterNextFrame(View frameAnchor) {
+    /**
+     * Hides this overlay in the exact same SurfaceFlinger transaction as {@code primaryAnchor}'s
+     * next drawn buffer (eliminating both 2-layer alpha-stacking bright flashes and 1-frame dark
+     * gaps), then tears down the invisible WindowManager surface cleanly on main.
+     */
+    void hideSynchronizedWithPrimaryDraw(View primaryAnchor) {
         if (!activeRequested) {
             return;
         }
-        if (frameAnchor == null || !frameAnchor.isAttachedToWindow()) {
-            hide();
+        activeRequested = false;
+        final int token = visibilityGeneration.incrementAndGet();
+        if (primaryAnchor != null && primaryAnchor.isAttachedToWindow()
+                && tryAttachAtomicHideToPrimaryDraw(primaryAnchor)) {
+            surfaceHiddenByTransaction = true;
+            PixelAodLog.i("Pixel UDFPS dimmed icon atomic handoff scheduled via applyTransactionOnDraw");
+            mainHandler.postDelayed(() -> hideOnMainIfCurrent(token), SURFACE_TEARDOWN_DELAY_MS);
             return;
         }
-        final int token = visibilityGeneration.get();
-        frameAnchor.postOnAnimation(() -> {
-            if (visibilityGeneration.get() != token) {
+        runOnMain(() -> hideOnMainIfCurrent(token));
+    }
+
+    private boolean tryAttachAtomicHideToPrimaryDraw(View primaryAnchor) {
+        if (Build.VERSION.SDK_INT < 31) {
+            return false;
+        }
+        try {
+            SurfaceControl overlaySc = resolveOverlaySurfaceControl();
+            if (overlaySc == null || !overlaySc.isValid()) {
+                return false;
+            }
+            AttachedSurfaceControl primaryAsc = primaryAnchor.getRootSurfaceControl();
+            if (primaryAsc == null) {
+                return false;
+            }
+            primaryAnchor.invalidate();
+            try (SurfaceControl.Transaction hideTx = new SurfaceControl.Transaction()) {
+                hideTx.setAlpha(overlaySc, 0f);
+                hideTx.hide(overlaySc);
+                return primaryAsc.applyTransactionOnDraw(hideTx);
+            }
+        } catch (Throwable throwable) {
+            PixelAodLog.log("Pixel UDFPS dimmed icon atomic handoff failed", throwable);
+            return false;
+        }
+    }
+
+    private void restoreSurfaceVisibilityOnMain() {
+        surfaceHiddenByTransaction = false;
+        if (Build.VERSION.SDK_INT < 29) {
+            return;
+        }
+        try {
+            SurfaceControl overlaySc = resolveOverlaySurfaceControl();
+            if (overlaySc == null || !overlaySc.isValid()) {
                 return;
             }
-            runOnMain(() -> hideOnMainIfCurrent(token));
-        });
+            try (SurfaceControl.Transaction showTx = new SurfaceControl.Transaction()) {
+                showTx.setAlpha(overlaySc, 1f);
+                showTx.show(overlaySc);
+                boolean attached = false;
+                if (Build.VERSION.SDK_INT >= 31) {
+                    AttachedSurfaceControl asc = view.getRootSurfaceControl();
+                    if (asc != null) {
+                        view.invalidate();
+                        attached = asc.applyTransactionOnDraw(showTx);
+                    }
+                }
+                if (!attached) {
+                    showTx.apply();
+                }
+            }
+        } catch (Throwable throwable) {
+            PixelAodLog.log("Pixel UDFPS dimmed icon surface restore failed", throwable);
+        }
+    }
+
+    private SurfaceControl resolveOverlaySurfaceControl() {
+        if (Build.VERSION.SDK_INT < 29 || !added) {
+            return null;
+        }
+        try {
+            Object root = ModernHookBridge.callMethod(view, "getViewRootImpl");
+            Object value = root != null
+                    ? ModernHookBridge.callMethod(root, "getSurfaceControl")
+                    : null;
+            if (value instanceof SurfaceControl && ((SurfaceControl) value).isValid()) {
+                return (SurfaceControl) value;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     private void hideOnMainIfCurrent(int token) {
@@ -139,6 +228,7 @@ final class PixelUdfpsDimmedIconOverlay {
             return;
         }
         activeRequested = false;
+        surfaceHiddenByTransaction = false;
         view.animate().cancel();
         if (added && view.getVisibility() != View.GONE) {
             view.setVisibility(View.GONE);
@@ -147,6 +237,7 @@ final class PixelUdfpsDimmedIconOverlay {
 
     void destroy() {
         activeRequested = false;
+        surfaceHiddenByTransaction = false;
         visibilityGeneration.incrementAndGet();
         runOnMain(() -> {
             if (!added || windowManager == null) {

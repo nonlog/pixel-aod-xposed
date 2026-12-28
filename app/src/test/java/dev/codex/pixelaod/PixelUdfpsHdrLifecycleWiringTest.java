@@ -89,4 +89,18 @@ public final class PixelUdfpsHdrLifecycleWiringTest {
         assertTrue(overlay.contains("WINDOW_TITLE = \"PixelUdfpsDimmedIcon\""));
         assertTrue(overlay.contains("{ 2024,"));
     }
+
+    @Test
+    public void dimmedOverlayHandsOffAtomicallyAfterUnsuppressingPrimary() throws Exception {
+        String controller = source("PixelUdfpsController");
+        String apply = section(controller,
+                "boolean primaryOutlineOnly = hasDimLayer || aod;",
+                "ImageView pressedIcon = findPressedIcon(uiMech);");
+        int unsuppress = apply.indexOf("drawable.setSuppressedByDimmedOverlay(useDimmedOverlay);");
+        int syncHide = apply.indexOf("hideDimmedIconOverlaySynchronized(icon);");
+        assertTrue(unsuppress >= 0 && syncHide > unsuppress);
+        String overlay = source("PixelUdfpsDimmedIconOverlay");
+        assertTrue(overlay.contains("applyTransactionOnDraw(hideTx)"));
+        assertTrue(overlay.contains("restoreSurfaceVisibilityOnMain()"));
+    }
 }
