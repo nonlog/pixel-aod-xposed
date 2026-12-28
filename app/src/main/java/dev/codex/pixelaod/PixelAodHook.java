@@ -2354,7 +2354,8 @@ final class PixelAodHook {
                 PixelAodClockView.beginVendorAmbientSession(source);
                 refreshNotificationsFromLastListener(source);
                 PixelAodClockView.setAodActive(true, source);
-                syncLockscreenNotificationStackForAod(true, source);
+                LockscreenStackAodTransitionController.onAodDreamStarted(
+                        resolveLockscreenNotificationStack(), source);
                 reassertStockAodSuppressionAfterScreenOff(source + "#after-active");
                 PixelAodClockView.tickAllInstances();
                 PixelAodLog.log("AodRecord vendor ambient DREAM_START source=" + source
@@ -2375,15 +2376,19 @@ final class PixelAodHook {
                 PixelAodClockView.hideAllAodOverlays(source);
                 PixelAodClockView.stopAllInstances();
                 restoreAdjustedStatusViews();
+                LockscreenStackAodTransitionController.forceRestoreIfInteractive(
+                        systemUiContext, resolveLockscreenNotificationStack(),
+                        source + "#dream-destroy");
                 PixelAodLog.log("AodRecord vendor ambient DREAM_DESTROY source=" + source);
             });
         }
     }
 
     private static void handleAodRecordDreamStop(String transitionSource) {
-        syncLockscreenNotificationStackForAod(false, transitionSource);
         long ambientEpoch = PixelAodClockView.currentVendorAmbientEpoch();
         boolean directGone = PixelAodClockView.isDirectGoneHandoffActiveForEpoch(ambientEpoch);
+        LockscreenStackAodTransitionController.onAodDreamStopped(
+                resolveLockscreenNotificationStack(), directGone, transitionSource);
         PixelAodClockView.invalidateVendorAmbientSession(transitionSource);
         ActiveClockRendererController.teardownStandaloneAod(transitionSource);
         if (directGone) {
@@ -3338,6 +3343,10 @@ final class PixelAodHook {
     }
 
     private static void resetWorkshopDirectDozeSession() {
+        resetWorkshopDirectDozeSession(false, "reset-workshop-session");
+    }
+
+    private static void resetWorkshopDirectDozeSession(boolean wakingToInteractive, String reason) {
         workshopSessionGeneration++;
         workshopHoldGuardGeneration++;
         workshopForceOffPending = false;
@@ -3351,8 +3360,11 @@ final class PixelAodHook {
         workshopDozeBrightnessPreAppliedSessionGen = 0;
         workshopFpTouchDown = false;
         pendingWorkshopFpDozeAlpha = Float.NaN;
-        syncLockscreenNotificationStackForAod(false, "reset-workshop-session");
-        PanoramicAodHardwareBridge.onExitAodSession(systemUiContext, "reset-workshop-session");
+        if (wakingToInteractive) {
+            LockscreenStackAodTransitionController.onStartedWakingUp(
+                    systemUiContext, resolveLockscreenNotificationStack(), reason);
+        }
+        PanoramicAodHardwareBridge.onExitAodSession(systemUiContext, reason);
     }
 
     private static boolean shouldSuppressLockscreenStackNow(Context context) {
@@ -3395,32 +3407,13 @@ final class PixelAodHook {
     }
 
     static void syncLockscreenNotificationStackForAod(boolean suppress, String reason) {
-        Runnable task = () -> {
-            View stack = resolveLockscreenNotificationStack();
-            if (suppress) {
-                if (stack != null && shouldSuppressLockscreenStackNow(stack.getContext())
-                        && stack.getVisibility() == View.VISIBLE) {
-                    lockscreenStackHiddenForAod = true;
-                    stack.setVisibility(View.INVISIBLE);
-                    PixelAodLog.i("suppressed lockscreen notification stack during AOD"
-                            + " reason=" + reason);
-                }
-                return;
-            }
-            if (!lockscreenStackHiddenForAod) {
-                return;
-            }
-            lockscreenStackHiddenForAod = false;
-            if (stack != null && stack.getVisibility() == View.INVISIBLE) {
-                stack.setVisibility(View.VISIBLE);
-                PixelAodLog.i("restored lockscreen notification stack after AOD"
-                        + " reason=" + reason);
-            }
-        };
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            task.run();
+        View stack = resolveLockscreenNotificationStack();
+        if (suppress) {
+            LockscreenStackAodTransitionController.onSteadyDozeReached(stack, reason);
         } else {
-            MAIN.post(task);
+            lockscreenStackHiddenForAod = false;
+            LockscreenStackAodTransitionController.onStartedWakingUp(
+                    systemUiContext, stack, reason);
         }
     }
 
@@ -4087,9 +4080,13 @@ final class PixelAodHook {
                 // ColorOS AnimatorSet callbacks (startShow, brightness, setBlockRequestState)
                 // still execute on schedule without painting an opaque black veil over the clock.
                 clearWorkshopTerminalOffGuard();
-                resetWorkshopDirectDozeSession();
+                resetWorkshopDirectDozeSession(false, "mask-off-suppressed");
                 workshopMaskSuppressedSessionGen = workshopSessionGeneration;
-                syncLockscreenNotificationStackForAod(true, "mask-off-suppressed");
+                LockscreenStackAodTransitionController.onAodSessionEntering(
+                        context,
+                        resolveLockscreenNotificationStack(),
+                        processType == WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_OFF_AFTER_DREAMING,
+                        "mask-off-suppressed");
                 lastOplusDeviceDisplayState = readOplusDeviceDisplayState(
                         resolvedDisplayUtilClass, context, Display.STATE_ON);
                 PanoramicAodHardwareBridge.ensureArmedIfEligible(
@@ -4197,7 +4194,8 @@ final class PixelAodHook {
                     }
                     workshopForceOffSkippedSessionGen = sessionGen;
                     workshopForceOffPending = true;
-                    syncLockscreenNotificationStackForAod(true, "skip-force-off");
+                    LockscreenStackAodTransitionController.onSteadyDozeReached(
+                            resolveLockscreenNotificationStack(), "skip-force-off");
                     PanoramicAodHardwareBridge.onEnterAodSession(
                             context, param.thisObject, "skip-force-off-direct-doze");
                     if (PanoramicAodHardwareBridge.isHardwareChannelArmed()
@@ -4441,6 +4439,9 @@ final class PixelAodHook {
                     int state = (Integer) param.args[0];
                     lastOplusDeviceDisplayState = state;
                     if (WorkshopDirectDozePolicy.isLowPowerDozeState(state)) {
+                        LockscreenStackAodTransitionController.onSteadyDozeReached(
+                                resolveLockscreenNotificationStack(),
+                                "AODDisplayUtil#onScreenStateChanged(" + state + ")");
                         releaseWorkshopPreDozeFpAlphaClamp(
                                 "AODDisplayUtil#onScreenStateChanged(" + state + ")");
                         PixelUdfpsController.onOplusDisplayStateChanged(
@@ -4699,7 +4700,8 @@ final class PixelAodHook {
                     }
                     View stack = resolveLockscreenNotificationStack();
                     Context ctx = stack != null ? stack.getContext() : systemUiContext;
-                    if (shouldSuppressLockscreenStackNow(ctx)) {
+                    if (LockscreenStackAodTransitionController.shouldBlockAmbientVisibleHook(
+                            shouldSuppressLockscreenStackNow(ctx))) {
                         lockscreenStackHiddenForAod = true;
                         param.setResult(Boolean.FALSE);
                     }
@@ -4716,12 +4718,20 @@ final class PixelAodHook {
                     }
                     View stackView = (View) param.thisObject;
                     lastLockscreenNotificationStack = new WeakReference<>(stackView);
+                    if (LockscreenStackAodTransitionController.isApplyingInternal()) {
+                        return;
+                    }
                     if (param.args != null && param.args.length > 0
-                            && param.args[0] instanceof Integer
-                            && ((Integer) param.args[0]) == View.VISIBLE
-                            && shouldSuppressLockscreenStackNow(stackView.getContext())) {
-                        lockscreenStackHiddenForAod = true;
-                        param.args[0] = View.INVISIBLE;
+                            && param.args[0] instanceof Integer) {
+                        int requestedVis = (Integer) param.args[0];
+                        LockscreenStackAodTransitionController.recordSystemRequestedVisibility(
+                                requestedVis);
+                        if (requestedVis == View.VISIBLE
+                                && LockscreenStackAodTransitionController.shouldBlockExternalVisible(
+                                        shouldSuppressLockscreenStackNow(stackView.getContext()))) {
+                            lockscreenStackHiddenForAod = true;
+                            param.args[0] = View.INVISIBLE;
+                        }
                     }
                 });
             } catch (NoSuchMethodException ignored) {
@@ -5372,7 +5382,7 @@ final class PixelAodHook {
                         lastOplusDeviceDisplayState = Display.STATE_ON;
                         PixelPeekNotificationController.noteScreenOn(source);
                         clearWorkshopTerminalOffGuard();
-                        resetWorkshopDirectDozeSession();
+                        resetWorkshopDirectDozeSession(true, source);
                         clearPendingSleepOrigin(source + "#wake");
                     });
                     hooks++;
@@ -5424,6 +5434,8 @@ final class PixelAodHook {
                             + " fromLockscreen=" + fromLockscreen);
                     PixelPeekNotificationController.noteScreenOff(source);
                     PixelAodClockView.noteScreenOff(source, fromLockscreen);
+                    LockscreenStackAodTransitionController.onStartedGoingToSleep(
+                            context, resolveLockscreenNotificationStack(), fromLockscreen, source);
                     if (!fromLockscreen) {
                         suppressKnownStockAodBeforeDream(source);
                         ActiveClockRendererController.prepareNonLockscreenAodEntry(source);
@@ -5525,6 +5537,9 @@ final class PixelAodHook {
             NativeDozeTransitionProgressAdapter.Snapshot progressAfter =
                     NATIVE_DOZE_TRANSITION_PROGRESS.observe(
                             fromName, toName, transitionValue, phaseName, ownerName, source);
+            LockscreenStackAodTransitionController.onKeyguardTransitionStep(
+                    resolveLockscreenNotificationStack(),
+                    fromName, toName, transitionValue, phaseName, progressAfter);
             if (PixelBouncerHostVisibilityPolicy.shouldPreloadLockscreenReturn(after)) {
                 ActiveClockRendererController.prepareNativeLockscreenReturn(
                         source + "#native-lockscreen-return-started");
@@ -5588,6 +5603,8 @@ final class PixelAodHook {
                 String source = "KeyguardStateControllerImpl#notifyKeyguardGoingAway(" + goingAway + ")";
                 NativeDirectGoneHandoff.Snapshot handoff =
                         PixelAodClockView.observeNativeKeyguardGoingAway(goingAway, source);
+                LockscreenStackAodTransitionController.onKeyguardGoingAway(
+                        resolveLockscreenNotificationStack(), goingAway, source);
                 if (goingAway && handoff.active) {
                     PixelAodLog.i("native direct-to-Gone authoritative signal"
                             + " source=" + source
@@ -5671,8 +5688,10 @@ final class PixelAodHook {
                     clearPendingSleepOrigin("KeyguardService#onStartedWakingUp");
                     PixelUdfpsController.onDeviceWakingUp(
                             "KeyguardService#onStartedWakingUp");
-                    syncLockscreenNotificationStackForAod(
-                            false, "KeyguardService#onStartedWakingUp");
+                    LockscreenStackAodTransitionController.onStartedWakingUp(
+                            systemUiContext,
+                            resolveLockscreenNotificationStack(),
+                            "KeyguardService#onStartedWakingUp");
                 });
                 hooks++;
             }
@@ -5701,6 +5720,11 @@ final class PixelAodHook {
             pendingSleepFromUnlocked = !showing || occluded;
             pendingSleepOriginLatchedAt = SystemClock.uptimeMillis();
             pendingSleepOriginAuthoritative = true;
+            LockscreenStackAodTransitionController.onStartedGoingToSleep(
+                    systemUiContext,
+                    resolveLockscreenNotificationStack(),
+                    !pendingSleepFromUnlocked,
+                    "KeyguardService#onStartedGoingToSleep");
             PixelAodLog.log("pre-Keyguard sleep origin latched rendererMode=PRIMARY"
                     + " unlocked=" + pendingSleepFromUnlocked
                     + " keyguardShowing=" + showing
