@@ -172,4 +172,41 @@ public final class NativeKeyguardSceneEligibilityTest {
         assertTrue(occludedToAod.supportsNonLockscreenAodBypass());
         assertTrue(occludedToAod.isOccludedToAmbientTransition());
     }
+
+    @Test
+    public void bouncerTransitionAndSettleWindowHoldUntilSettledOrClearedByUnlockOrSleep() {
+        NativeKeyguardSceneEligibility gate = new NativeKeyguardSceneEligibility();
+
+        NativeKeyguardSceneEligibility.Snapshot entering = gate.observe(
+                "LOCKSCREEN", "PRIMARY_BOUNCER", 0.3f, "RUNNING", "owner", "enter", 1_000L);
+        assertTrue(NativeKeyguardSceneEligibility.isBouncerOrOccludedTransitionOrSettling(
+                entering, 1_010L, 280L));
+        assertTrue(NativeKeyguardSceneEligibility.isBouncerActiveOrRecentlyExiting(
+                entering, 1_010L, 450L));
+
+        NativeKeyguardSceneEligibility.Snapshot restingBouncer = gate.observe(
+                "LOCKSCREEN", "PRIMARY_BOUNCER", 1.0f, "FINISHED", "owner", "bouncer", 1_200L);
+        assertTrue(NativeKeyguardSceneEligibility.isBouncerOrOccludedTransitionOrSettling(
+                restingBouncer, 5_000L, 280L));
+        assertTrue(NativeKeyguardSceneEligibility.isBouncerActiveOrRecentlyExiting(
+                restingBouncer, 5_000L, 450L));
+
+        NativeKeyguardSceneEligibility.Snapshot returnedLockscreen = gate.observe(
+                "PRIMARY_BOUNCER", "LOCKSCREEN", 1.0f, "FINISHED", "owner", "return", 6_000L);
+        assertTrue(NativeKeyguardSceneEligibility.isBouncerOrOccludedTransitionOrSettling(
+                returnedLockscreen, 6_200L, 280L));
+        assertFalse(NativeKeyguardSceneEligibility.isBouncerOrOccludedTransitionOrSettling(
+                returnedLockscreen, 6_350L, 280L));
+        assertTrue(NativeKeyguardSceneEligibility.isBouncerActiveOrRecentlyExiting(
+                returnedLockscreen, 6_350L, 450L));
+        assertFalse(NativeKeyguardSceneEligibility.isBouncerActiveOrRecentlyExiting(
+                returnedLockscreen, 6_500L, 450L));
+
+        NativeKeyguardSceneEligibility.Snapshot unlockedGone = gate.observe(
+                "PRIMARY_BOUNCER", "GONE", 1.0f, "FINISHED", "owner", "unlock", 7_000L);
+        assertFalse(NativeKeyguardSceneEligibility.isBouncerOrOccludedTransitionOrSettling(
+                unlockedGone, 7_050L, 280L));
+        assertFalse(NativeKeyguardSceneEligibility.isBouncerActiveOrRecentlyExiting(
+                unlockedGone, 7_050L, 450L));
+    }
 }

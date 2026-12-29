@@ -105,5 +105,15 @@ public final class LockscreenStackPositionControllerTest {
                 false, 1, false, false, 12f, 0));
         assertTrue(LockscreenStackPositionController.shouldFreezeCompactClockClearanceLift(
                 false, 1, false, false, 0f, 48));
+
+        // Bouncer/occluded transition or settle window, partial panel expansion, or stack translationY.
+        assertTrue(LockscreenStackPositionController.shouldFreezeCompactClockClearanceLift(
+                false, 1, false, false, 0f, 0, true, 1.0f, 0f));
+        assertTrue(LockscreenStackPositionController.shouldFreezeCompactClockClearanceLift(
+                false, 1, false, false, 0f, 0, false, 0.65f, 0f));
+        assertTrue(LockscreenStackPositionController.shouldFreezeCompactClockClearanceLift(
+                false, 1, false, false, 0f, 0, false, 1.0f, -24f));
+        assertFalse(LockscreenStackPositionController.shouldFreezeCompactClockClearanceLift(
+                false, 1, false, false, 0f, 0, false, 1.0f, 0f));
     }
 }

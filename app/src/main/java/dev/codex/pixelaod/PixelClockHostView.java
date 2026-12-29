@@ -228,6 +228,7 @@ final class PixelClockHostView extends FrameLayout {
     private long lastNotificationRowScanMs;
     private long lastScrollerMissLogMs;
     private boolean notificationClearanceObserverRegistered;
+    private Runnable clearanceSettleRecheckRunnable;
     private final ViewTreeObserver.OnPreDrawListener notificationClearancePreDrawListener =
             new ViewTreeObserver.OnPreDrawListener() {
                 @Override
@@ -3521,6 +3522,23 @@ final class PixelClockHostView extends FrameLayout {
             getViewTreeObserver().removeOnPreDrawListener(notificationClearancePreDrawListener);
         }
         notificationClearanceObserverRegistered = false;
+        if (clearanceSettleRecheckRunnable != null) {
+            removeCallbacks(clearanceSettleRecheckRunnable);
+            clearanceSettleRecheckRunnable = null;
+        }
+    }
+
+    private void scheduleClearanceSettleRecheck() {
+        if (clearanceSettleRecheckRunnable != null || !isAttachedToWindow()) {
+            return;
+        }
+        Runnable task = () -> {
+            clearanceSettleRecheckRunnable = null;
+            lastNotificationRowScanMs = 0L;
+            onLockscreenNotificationPreDraw();
+        };
+        clearanceSettleRecheckRunnable = task;
+        postDelayed(task, 320L);
     }
 
     private void onLockscreenNotificationPreDraw() {
@@ -3571,6 +3589,7 @@ final class PixelClockHostView extends FrameLayout {
             return 0f;
         }
         if (LockscreenStackPositionController.isLockedShadeOrShadeTransitionActive(scroller)) {
+            scheduleClearanceSettleRecheck();
             return appliedLockscreenClockLiftPx;
         }
         long now = SystemClock.uptimeMillis();

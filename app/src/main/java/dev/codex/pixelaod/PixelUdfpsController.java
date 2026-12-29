@@ -55,6 +55,14 @@ final class PixelUdfpsController {
             "com.android.systemui.biometrics.AuthRippleView";
     private static final String FINGERPRINT_UTILS_CLASS =
             "com.oplus.systemui.biometrics.finger.KeyguardFingerprintUtils";
+    private static final String FP_UNLOCK_HELPER_CLASS =
+            "com.oplus.systemui.biometrics.finger.KeyguardFpUnlockHelper";
+    private static final String FP_UNLOCK_HELPER_VM_CALLBACK_CLASS =
+            "com.oplus.systemui.biometrics.finger.KeyguardFpUnlockHelper$viewManagerCallback$1";
+    private static final String FP_UNLOCK_HELPER_STATE_LISTENER_CLASS =
+            "com.oplus.systemui.biometrics.finger.KeyguardFpUnlockHelper$stateListener$1";
+    private static final String RAPID_UNLOCK_UTILS_CLASS =
+            "com.oplus.keyguard.utils.KeyguardRapidUnlockUtils";
     private static final String ICON_CLASS =
             "com.oplus.systemui.biometrics.finger.udfps.OnScreenFingerprintIcon";
     private static final String PRESSED_ICON_CLASS =
@@ -157,9 +165,18 @@ final class PixelUdfpsController {
     private static final Map<ImageView, View.OnAttachStateChangeListener> HDR_ATTACH_LISTENERS = new WeakHashMap<>();
     private static final Map<ImageView, HdrSurfaceState> LAST_HDR_SURFACE_STATES =
             new WeakHashMap<>();
+    private static final Map<ImageView, Integer> HDR_SURFACE_RETRY_ATTEMPTS = new WeakHashMap<>();
+    private static final Map<ImageView, Runnable> HDR_SURFACE_RETRY_RUNNABLES = new WeakHashMap<>();
+    private static final Map<ImageView, Runnable> PRIMARY_SURFACE_RESYNC_RUNNABLES =
+            new WeakHashMap<>();
     private static final Map<Object, String> LAST_PRESSED_CARRIER_LOGS = new WeakHashMap<>();
     private static final Map<ImageView, PixelUdfpsDimmedIconOverlay> DIMMED_OVERLAYS = new WeakHashMap<>();
+    private static final long[] POST_SHADE_RECOVERY_DELAYS_MS = { 24L, 75L, 170L, 320L };
+    private static final AtomicInteger POST_SHADE_RECOVERY_GENERATION = new AtomicInteger(0);
     private static volatile WeakReference<Object> lastUiMech = new WeakReference<>(null);
+    private static volatile WeakReference<Object> lastAuthController = new WeakReference<>(null);
+    private static volatile WeakReference<Object> lastFpUnlockHelper = new WeakReference<>(null);
+    private static volatile boolean lastObservedShadeOrQsOpen;
     private static volatile float lastObservedUdfpsIconTopOnScreenPx = Float.NaN;
     private static volatile float lastObservedUdfpsCenterXPx = Float.NaN;
     private static volatile float lastObservedUdfpsCenterYPx = Float.NaN;
@@ -214,6 +231,7 @@ final class PixelUdfpsController {
 
     static void onDeviceGoingToSleep(String source) {
         WAKING_FROM_DOZE.set(false);
+        cancelPostShadeOverlayRecovery();
         PixelAodHook.clearWorkshopFpTouchDown(source);
     }
 
@@ -273,6 +291,7 @@ final class PixelUdfpsController {
         hooked += hookAuthenticationCallbacks(classLoader, BIOMETRIC_UNLOCK_CLASS);
         hooked += hookStockRipple(classLoader, AUTH_RIPPLE_CONTROLLER_CLASS, "showUnlockedRipple");
         hooked += hookStockRipple(classLoader, AUTH_RIPPLE_VIEW_CLASS, "startDwellRipple");
+        hooked += hookPostShadeOverlayRecovery(classLoader);
         hooked += hookConfigurationChanges();
         PixelAodLog.i("installed independent Pixel UDFPS hooks count=" + hooked
                 + " renderer=" + PixelAodFeatureFlags.startupUdfpsRenderer());
@@ -359,9 +378,12 @@ final class PixelUdfpsController {
                     }
                     ImageView icon = (ImageView) param.thisObject;
                     if (icon.getVisibility() != View.VISIBLE) {
+                        cancelPrimaryIconSurfaceResync(icon);
                         hideDimmedIconOverlay(icon);
                     } else {
                         recordObservedUdfpsIconBounds(icon);
+                        schedulePrimaryIconSurfaceResync(
+                                icon, "OnScreenFingerprintIcon#setVisibility");
                         Object uiMech = lastUiMech.get();
                         if (uiMech != null && isReplacementEnabled(icon.getContext())) {
                             requestVisualState(icon.getContext(), uiMech,
@@ -511,8 +533,23 @@ final class PixelUdfpsController {
                 ModernHookBridge.hookAfter(target, param -> {
                     if (param.thisObject instanceof ImageView) {
                         ImageView pressedIcon = (ImageView) param.thisObject;
+                        String methodName = target.getName();
                         reassertPressedCarrierVisibility(pressedIcon,
-                                "OnScreenFingerprintPressedIcon#" + target.getName());
+                                "OnScreenFingerprintPressedIcon#" + methodName);
+                        if ("setVisibility".equals(methodName)
+                                || "onVisibilityChanged".equals(methodName)) {
+                            if (pressedIcon.getVisibility() == View.VISIBLE) {
+                                dispatchViewOperation(pressedIcon,
+                                        "OnScreenFingerprintPressedIcon#" + methodName + "#hdr",
+                                        () -> updatePressedHdr(pressedIcon,
+                                                isPressedTouchActive(pressedIcon), true));
+                            } else {
+                                synchronized (LAST_HDR_SURFACE_STATES) {
+                                    LAST_HDR_SURFACE_STATES.remove(pressedIcon);
+                                }
+                                cancelHdrSurfaceRetry(pressedIcon);
+                            }
+                        }
                     }
                 });
                 count++;
@@ -913,6 +950,9 @@ final class PixelUdfpsController {
                     PixelAodHook.clearFodNativeTimeoutHide("Pixel UDFPS explicit touch");
                 }
             }
+        }
+        if ("notifyShowAodIcon".equals(methodName) && !isAod(uiMech)) {
+            schedulePostShadeOverlayRecovery("OnScreenFingerprintUiMech#notifyShowAodIcon");
         }
         boolean force = "loadAnimDrawables".equals(methodName)
                 || "updateFpIconColor".equals(methodName)
@@ -1643,10 +1683,12 @@ final class PixelUdfpsController {
             synchronized (LAST_HDR_SURFACE_STATES) {
                 LAST_HDR_SURFACE_STATES.remove(pressedIcon);
             }
+            cancelHdrSurfaceRetry(pressedIcon);
             return;
         }
         boolean active = pressed;
         if (!pressedIcon.isAttachedToWindow()) {
+            cancelHdrSurfaceRetry(pressedIcon);
             return;
         }
         float headroom = active ? maxHdrHeadroom(pressedIcon) : 1f;
@@ -1654,9 +1696,18 @@ final class PixelUdfpsController {
             Object root = ModernHookBridge.callMethod(pressedIcon, "getViewRootImpl");
             Object value = root != null ? ModernHookBridge.callMethod(root, "getSurfaceControl") : null;
             if (!(value instanceof SurfaceControl) || !((SurfaceControl) value).isValid()) {
+                synchronized (LAST_HDR_SURFACE_STATES) {
+                    LAST_HDR_SURFACE_STATES.remove(pressedIcon);
+                }
+                if (pressedIcon.getVisibility() == View.VISIBLE) {
+                    scheduleHdrSurfaceRetry(pressedIcon);
+                } else {
+                    cancelHdrSurfaceRetry(pressedIcon);
+                }
                 PixelAodLog.log("Pixel UDFPS HDR surface skipped reason=invalid-surface");
                 return;
             }
+            cancelHdrSurfaceRetry(pressedIcon);
             SurfaceControl surface = (SurfaceControl) value;
             HdrSurfaceState previous;
             synchronized (LAST_HDR_SURFACE_STATES) {
@@ -1700,6 +1751,508 @@ final class PixelUdfpsController {
         }
     }
 
+    private static void scheduleHdrSurfaceRetry(ImageView pressedIcon) {
+        if (pressedIcon == null || !pressedIcon.isAttachedToWindow()
+                || pressedIcon.getVisibility() != View.VISIBLE) {
+            return;
+        }
+        synchronized (HDR_SURFACE_RETRY_RUNNABLES) {
+            if (HDR_SURFACE_RETRY_RUNNABLES.containsKey(pressedIcon)) {
+                return;
+            }
+            int attempt = HDR_SURFACE_RETRY_ATTEMPTS.getOrDefault(pressedIcon, 0);
+            if (attempt >= 12) {
+                HDR_SURFACE_RETRY_ATTEMPTS.remove(pressedIcon);
+                return;
+            }
+            HDR_SURFACE_RETRY_ATTEMPTS.put(pressedIcon, attempt + 1);
+            Runnable retry = () -> {
+                synchronized (HDR_SURFACE_RETRY_RUNNABLES) {
+                    HDR_SURFACE_RETRY_RUNNABLES.remove(pressedIcon);
+                }
+                if (!pressedIcon.isAttachedToWindow()
+                        || pressedIcon.getVisibility() != View.VISIBLE) {
+                    cancelHdrSurfaceRetry(pressedIcon);
+                    return;
+                }
+                updatePressedHdr(pressedIcon, isPressedTouchActive(pressedIcon), true);
+            };
+            HDR_SURFACE_RETRY_RUNNABLES.put(pressedIcon, retry);
+            pressedIcon.postOnAnimation(retry);
+        }
+    }
+
+    private static void cancelHdrSurfaceRetry(ImageView pressedIcon) {
+        if (pressedIcon == null) {
+            return;
+        }
+        Runnable pending;
+        synchronized (HDR_SURFACE_RETRY_RUNNABLES) {
+            pending = HDR_SURFACE_RETRY_RUNNABLES.remove(pressedIcon);
+            HDR_SURFACE_RETRY_ATTEMPTS.remove(pressedIcon);
+        }
+        if (pending != null) {
+            pressedIcon.removeCallbacks(pending);
+        }
+    }
+
+    private static void schedulePrimaryIconSurfaceResync(ImageView icon, String source) {
+        if (android.os.Build.VERSION.SDK_INT < 29 || icon == null) {
+            return;
+        }
+        cancelPrimaryIconSurfaceResync(icon);
+        final int[] attempts = { 0 };
+        Runnable[] holder = new Runnable[1];
+        Runnable task = () -> {
+            if (android.os.Build.VERSION.SDK_INT < 29) {
+                return;
+            }
+            synchronized (PRIMARY_SURFACE_RESYNC_RUNNABLES) {
+                if (PRIMARY_SURFACE_RESYNC_RUNNABLES.get(icon) != holder[0]) {
+                    return;
+                }
+            }
+            if (!icon.isAttachedToWindow() || icon.getVisibility() != View.VISIBLE) {
+                cancelPrimaryIconSurfaceResync(icon);
+                return;
+            }
+            SurfaceControl surface = null;
+            try {
+                Object root = ModernHookBridge.callMethod(icon, "getViewRootImpl");
+                Object raw = root != null
+                        ? ModernHookBridge.callMethod(root, "getSurfaceControl")
+                        : null;
+                if (raw instanceof SurfaceControl && ((SurfaceControl) raw).isValid()) {
+                    surface = (SurfaceControl) raw;
+                }
+            } catch (Throwable ignored) {
+            }
+            if (surface == null) {
+                attempts[0]++;
+                if (attempts[0] < 10) {
+                    icon.postOnAnimation(holder[0]);
+                } else {
+                    cancelPrimaryIconSurfaceResync(icon);
+                }
+                return;
+            }
+            cancelPrimaryIconSurfaceResync(icon);
+            boolean fpComposed = readRapidUnlockFpComposed(icon.getClass().getClassLoader());
+            if (PixelUdfpsPostShadeRecoveryPolicy.shouldResyncPrimarySurfaceVisibility(
+                    icon.getVisibility() == View.VISIBLE, true, fpComposed)) {
+                applyPrimaryIconSurfaceShow(surface, source);
+            }
+        };
+        holder[0] = task;
+        synchronized (PRIMARY_SURFACE_RESYNC_RUNNABLES) {
+            PRIMARY_SURFACE_RESYNC_RUNNABLES.put(icon, task);
+        }
+        icon.postOnAnimation(task);
+    }
+
+    private static void applyPrimaryIconSurfaceShow(SurfaceControl surface, String source) {
+        if (android.os.Build.VERSION.SDK_INT < 29 || surface == null || !surface.isValid()) {
+            return;
+        }
+        try (SurfaceControl.Transaction tx = new SurfaceControl.Transaction()) {
+            tx.setAlpha(surface, 1f);
+            tx.setVisibility(surface, true);
+            tx.apply();
+        } catch (Throwable t) {
+            PixelAodLog.log("Pixel UDFPS primary surface show resync failed source="
+                    + source, t);
+        }
+    }
+
+    private static void cancelPrimaryIconSurfaceResync(ImageView icon) {
+        if (icon == null) {
+            return;
+        }
+        Runnable pending;
+        synchronized (PRIMARY_SURFACE_RESYNC_RUNNABLES) {
+            pending = PRIMARY_SURFACE_RESYNC_RUNNABLES.remove(icon);
+        }
+        if (pending != null) {
+            icon.removeCallbacks(pending);
+        }
+    }
+
+    private static boolean readRapidUnlockFpComposed(ClassLoader classLoader) {
+        if (classLoader == null) {
+            return true;
+        }
+        try {
+            Class<?> rapidClass = ModernHookBridge.findClass(RAPID_UNLOCK_UTILS_CLASS, classLoader);
+            Field field = rapidClass.getDeclaredField("fpComposed");
+            field.setAccessible(true);
+            Object val = field.get(null);
+            return !(val instanceof Boolean) || (Boolean) val;
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    static void onShadeOrQsExpansionUpdated(int barState, float shadeExpansionFraction,
+            float qsExpansionFraction, boolean dozing) {
+        if (dozing) {
+            lastObservedShadeOrQsOpen = false;
+            return;
+        }
+        boolean openNow = barState == 2
+                || shadeExpansionFraction > 0.02f
+                || qsExpansionFraction > 0.02f;
+        boolean wasOpen = lastObservedShadeOrQsOpen;
+        lastObservedShadeOrQsOpen = openNow;
+        if (wasOpen && !openNow && barState == 1) {
+            schedulePostShadeOverlayRecovery("QuickSettings#collapsedToKeyguard");
+        }
+    }
+
+    private static int hookPostShadeOverlayRecovery(ClassLoader classLoader) {
+        int count = 0;
+        try {
+            Class<?> authClass = ModernHookBridge.findClass(AUTH_CONTROLLER_CLASS, classLoader);
+            for (Constructor<?> ctor : authClass.getDeclaredConstructors()) {
+                ctor.setAccessible(true);
+                ModernHookBridge.hookAfter(ctor, param -> {
+                    if (param.thisObject != null) {
+                        lastAuthController = new WeakReference<>(param.thisObject);
+                    }
+                });
+                count++;
+            }
+            for (Method method : authClass.getDeclaredMethods()) {
+                if (Modifier.isAbstract(method.getModifiers())) {
+                    continue;
+                }
+                String name = method.getName();
+                if ("showUdfpsOverlay".equals(name)) {
+                    method.setAccessible(true);
+                    ModernHookBridge.hookAfter(method, param -> {
+                        if (param.thisObject != null) {
+                            lastAuthController = new WeakReference<>(param.thisObject);
+                            Object uiMech = readObjectField(
+                                    param.thisObject, "onScreenFingerprintUiMech");
+                            if (uiMech != null) {
+                                rememberUiMech(uiMech);
+                            }
+                        }
+                        int reason = extractFirstIntArg(param.args, -1);
+                        if (reason == 4) {
+                            schedulePostShadeOverlayRecovery(
+                                    "OplusBiometricAuthController#showUdfpsOverlay(4)");
+                        }
+                    });
+                    count++;
+                } else if ("hideUdfpsOverlay".equals(name)) {
+                    method.setAccessible(true);
+                    ModernHookBridge.hookBefore(method, param -> {
+                        if (param.thisObject != null) {
+                            lastAuthController = new WeakReference<>(param.thisObject);
+                        }
+                        cancelPostShadeOverlayRecovery();
+                    });
+                    count++;
+                }
+            }
+        } catch (Throwable t) {
+            PixelAodLog.log("failed to hook OplusBiometricAuthController overlay recovery", t);
+        }
+
+        try {
+            Class<?> helperClass = ModernHookBridge.findClass(FP_UNLOCK_HELPER_CLASS, classLoader);
+            for (Constructor<?> ctor : helperClass.getDeclaredConstructors()) {
+                ctor.setAccessible(true);
+                ModernHookBridge.hookAfter(ctor, param -> {
+                    if (param.thisObject != null) {
+                        lastFpUnlockHelper = new WeakReference<>(param.thisObject);
+                    }
+                });
+                count++;
+            }
+            for (Method method : helperClass.getDeclaredMethods()) {
+                if (!Modifier.isAbstract(method.getModifiers())
+                        && "notifyShowFp".equals(method.getName())) {
+                    method.setAccessible(true);
+                    ModernHookBridge.hookAfter(method, param -> {
+                        if (param.thisObject != null) {
+                            lastFpUnlockHelper = new WeakReference<>(param.thisObject);
+                        }
+                        schedulePostShadeOverlayRecovery("KeyguardFpUnlockHelper#notifyShowFp");
+                    });
+                    count++;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
+        try {
+            Class<?> vmCbClass = ModernHookBridge.findClass(
+                    FP_UNLOCK_HELPER_VM_CALLBACK_CLASS, classLoader);
+            for (Method method : vmCbClass.getDeclaredMethods()) {
+                if (!Modifier.isAbstract(method.getModifiers())
+                        && "onQSExpansionChanged".equals(method.getName())) {
+                    method.setAccessible(true);
+                    ModernHookBridge.hookAfter(method, param -> {
+                        Object helper = readObjectField(param.thisObject, "this$0");
+                        if (helper != null) {
+                            lastFpUnlockHelper = new WeakReference<>(helper);
+                        }
+                        if (param.args != null && param.args.length > 0
+                                && param.args[0] instanceof Number
+                                && ((Number) param.args[0]).floatValue() <= 0.01f) {
+                            schedulePostShadeOverlayRecovery(
+                                    "KeyguardFpUnlockHelper#onQSExpansionChanged(0)");
+                        }
+                    });
+                    count++;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
+        try {
+            Class<?> stateClass = ModernHookBridge.findClass(
+                    FP_UNLOCK_HELPER_STATE_LISTENER_CLASS, classLoader);
+            for (Method method : stateClass.getDeclaredMethods()) {
+                if (!Modifier.isAbstract(method.getModifiers())
+                        && "onStateChanged".equals(method.getName())) {
+                    method.setAccessible(true);
+                    ModernHookBridge.hookAfter(method, param -> {
+                        Object helper = readObjectField(param.thisObject, "this$0");
+                        if (helper != null) {
+                            lastFpUnlockHelper = new WeakReference<>(helper);
+                        }
+                        if (extractFirstIntArg(param.args, -1) == 1) {
+                            schedulePostShadeOverlayRecovery(
+                                    "KeyguardFpUnlockHelper#onStateChanged(KEYGUARD)");
+                        }
+                    });
+                    count++;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return count;
+    }
+
+    private static int extractFirstIntArg(Object[] args, int fallback) {
+        if (args == null) {
+            return fallback;
+        }
+        for (Object arg : args) {
+            if (arg instanceof Integer) {
+                return (Integer) arg;
+            }
+        }
+        return fallback;
+    }
+
+    private static void cancelPostShadeOverlayRecovery() {
+        POST_SHADE_RECOVERY_GENERATION.incrementAndGet();
+    }
+
+    private static void schedulePostShadeOverlayRecovery(String source) {
+        final int generation = POST_SHADE_RECOVERY_GENERATION.incrementAndGet();
+        for (long delayMs : POST_SHADE_RECOVERY_DELAYS_MS) {
+            final long scheduledDelay = delayMs;
+            MAIN.postDelayed(() -> {
+                if (POST_SHADE_RECOVERY_GENERATION.get() != generation) {
+                    return;
+                }
+                runPostShadeOverlayRecoveryCheck(source + "+" + scheduledDelay + "ms", generation);
+            }, delayMs);
+        }
+    }
+
+    private static void runPostShadeOverlayRecoveryCheck(String source, int generation) {
+        Object uiMech = lastUiMech.get();
+        Object authCtrl = lastAuthController.get();
+        if (uiMech == null && authCtrl != null) {
+            uiMech = readObjectField(authCtrl, "onScreenFingerprintUiMech");
+            if (uiMech != null) {
+                rememberUiMech(uiMech);
+            }
+        }
+        if (uiMech == null) {
+            return;
+        }
+        if (authCtrl == null) {
+            authCtrl = readObjectField(uiMech, "oplusBiometricAuthController");
+            if (authCtrl != null) {
+                lastAuthController = new WeakReference<>(authCtrl);
+            }
+        }
+        Context context = contextFrom(null, uiMech);
+        boolean moduleEnabled = context == null
+                || PixelAodSettings.getBoolean(context, PixelAodSettings.KEY_MODULE_ENABLED, true);
+        boolean deviceInteractive = context != null && PixelAodRuntimeState.isDeviceInteractive(context);
+        boolean aod = isAod(uiMech);
+        boolean wakingFromDoze = WAKING_FROM_DOZE.get();
+
+        Object kgStateCtrl = readObjectField(uiMech, "keyguardStateController");
+        boolean kgShowing = kgStateCtrl == null || readBooleanField(kgStateCtrl, "mShowing");
+        boolean kgGoingAway = readBooleanField(kgStateCtrl, "mKeyguardGoingAway");
+        boolean kgOccluded = readBooleanField(kgStateCtrl, "mOccluded");
+        boolean primaryBouncer = readBooleanField(kgStateCtrl, "mPrimaryBouncerShowing")
+                || LockscreenStackPositionController.isPanelBouncerShowing();
+
+        Object helper = lastFpUnlockHelper.get();
+        int barState = LockscreenStackPositionController.currentBarState(
+                helper != null ? readIntFieldOrFallback(helper, "statusBarState", 1) : 1);
+        boolean panelQsExpanded = LockscreenStackPositionController.isQsExpanded();
+        float shadeExp = LockscreenBouncerShadeNotificationController.currentShadeExpansionFraction();
+        float qsExp = Math.max(
+                LockscreenStackPositionController.currentQsExpansionFraction(),
+                LockscreenBouncerShadeNotificationController.currentQsExpansionFraction());
+
+        boolean restingKeyguard = PixelUdfpsPostShadeRecoveryPolicy.isRestingInteractiveKeyguard(
+                moduleEnabled, deviceInteractive, aod, wakingFromDoze,
+                kgShowing, kgGoingAway, kgOccluded, primaryBouncer,
+                barState, panelQsExpanded, shadeExp, qsExp);
+        if (!restingKeyguard) {
+            return;
+        }
+
+        if (helper != null && PixelUdfpsPostShadeRecoveryPolicy.shouldClearStaleHelperQsExpanded(
+                true, readBooleanField(helper, "isQsExpanded"))) {
+            writeBooleanField(helper, "isQsExpanded", false);
+            try {
+                ModernHookBridge.callMethod(helper, "updateFingerprintListeningState");
+                PixelAodLog.i("Pixel UDFPS cleared stale KeyguardFpUnlockHelper.isQsExpanded source="
+                        + source);
+            } catch (Throwable ignored) {
+            }
+        }
+
+        Object updateMonitor = readObjectField(uiMech, "keyguardUpdateMonitor");
+        boolean detectionRunning = invokeBooleanMethodOrFalse(
+                updateMonitor, "isFingerprintDetectionRunning");
+        boolean fpClientStopped = authCtrl == null
+                || invokeBooleanMethodOrTrue(authCtrl, "isFpClientStop");
+
+        ImageView fpIcon = findFingerprintIcon(uiMech);
+        ImageView pressedIcon = findPressedIcon(uiMech);
+        int fpVis = fpIcon != null ? fpIcon.getVisibility() : View.GONE;
+        int pressedVis = pressedIcon != null ? pressedIcon.getVisibility() : View.GONE;
+        if (!PixelUdfpsPostShadeRecoveryPolicy.shouldRecoverKeyguardFpOverlayVisibility(
+                true, detectionRunning, fpClientStopped,
+                fpVis, pressedVis, pressedIcon != null)) {
+            return;
+        }
+
+        final Object targetUiMech = uiMech;
+        final Object targetAuthCtrl = authCtrl;
+        final Handler opticalHandler = resolveOpticalUiHandler(targetUiMech, fpIcon);
+        if (opticalHandler == null) {
+            return;
+        }
+        opticalHandler.post(() -> {
+            if (POST_SHADE_RECOVERY_GENERATION.get() != generation) {
+                return;
+            }
+            if (isAod(targetUiMech)
+                    || invokeBooleanMethodOrTrue(targetAuthCtrl, "isFpClientStop")) {
+                return;
+            }
+            ImageView liveFp = findFingerprintIcon(targetUiMech);
+            ImageView livePressed = findPressedIcon(targetUiMech);
+            int liveFpVis = liveFp != null ? liveFp.getVisibility() : View.GONE;
+            int livePressedVis = livePressed != null ? livePressed.getVisibility() : View.GONE;
+            if (liveFpVis == View.VISIBLE
+                    && (livePressed == null || livePressedVis == View.VISIBLE)) {
+                return;
+            }
+            writeBooleanField(targetUiMech, "hasHideIconByQs", false);
+            writeIntFieldIfPresent(targetUiMech, "fpShowReason", 4);
+            try {
+                Method fpIconShow = findCompatibleMethod(
+                        targetUiMech.getClass(), "fpIconShow", int.class, boolean.class);
+                if (fpIconShow != null) {
+                    fpIconShow.invoke(targetUiMech, 4, false);
+                }
+                PixelAodLog.i("Pixel UDFPS recovered post-shade keyguard overlay source=" + source
+                        + " prevFpVis=" + liveFpVis + " prevPressedVis=" + livePressedVis);
+            } catch (Throwable t) {
+                PixelAodLog.log("Pixel UDFPS post-shade fpIconShow(4) failed source=" + source, t);
+            }
+            opticalHandler.post(() -> {
+                if (POST_SHADE_RECOVERY_GENERATION.get() != generation
+                        || isAod(targetUiMech)
+                        || invokeBooleanMethodOrTrue(targetAuthCtrl, "isFpClientStop")) {
+                    return;
+                }
+                ImageView afterFp = findFingerprintIcon(targetUiMech);
+                ImageView afterPressed = findPressedIcon(targetUiMech);
+                if (afterFp != null && afterFp.getVisibility() == View.VISIBLE) {
+                    schedulePrimaryIconSurfaceResync(afterFp, source + "#optical-post");
+                    if (afterPressed != null && afterPressed.getVisibility() != View.VISIBLE) {
+                        afterPressed.setVisibility(View.VISIBLE);
+                    }
+                }
+                if (afterPressed != null && afterPressed.getVisibility() == View.VISIBLE) {
+                    updatePressedHdr(afterPressed, isPressedTouchActive(afterPressed), true);
+                }
+            });
+        });
+    }
+
+    private static Handler resolveOpticalUiHandler(Object uiMech, ImageView fpIcon) {
+        Object direct = readObjectField(uiMech, "opticalUiUpdateHandler");
+        if (direct instanceof Handler) {
+            return (Handler) direct;
+        }
+        return fpIcon != null ? fpIcon.getHandler() : null;
+    }
+
+    private static int readIntFieldOrFallback(Object receiver, String fieldName, int fallback) {
+        Object val = readObjectField(receiver, fieldName);
+        return val instanceof Number ? ((Number) val).intValue() : fallback;
+    }
+
+    private static void writeIntFieldIfPresent(Object receiver, String fieldName, int value) {
+        if (receiver == null || fieldName == null) {
+            return;
+        }
+        Class<?> current = receiver.getClass();
+        while (current != null) {
+            try {
+                Field field = current.getDeclaredField(fieldName);
+                field.setAccessible(true);
+                field.setInt(receiver, value);
+                return;
+            } catch (NoSuchFieldException ignored) {
+                current = current.getSuperclass();
+            } catch (Throwable ignored) {
+                return;
+            }
+        }
+    }
+
+    private static boolean invokeBooleanMethodOrFalse(Object receiver, String methodName) {
+        if (receiver == null) {
+            return false;
+        }
+        try {
+            Object val = ModernHookBridge.callMethod(receiver, methodName);
+            return val instanceof Boolean && (Boolean) val;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean invokeBooleanMethodOrTrue(Object receiver, String methodName) {
+        if (receiver == null) {
+            return true;
+        }
+        try {
+            Object val = ModernHookBridge.callMethod(receiver, methodName);
+            return !(val instanceof Boolean) || (Boolean) val;
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
     private static void setPressedTouchState(Object uiMech, boolean touchDown, String source) {
         ImageView pressedIcon = findPressedIcon(uiMech);
         if (pressedIcon == null) {
@@ -1738,7 +2291,7 @@ final class PixelUdfpsController {
             return;
         }
         applyPressedCarrierVisualOnly(pressedIcon, touchDown);
-        updatePressedHdr(pressedIcon, touchDown);
+        updatePressedHdr(pressedIcon, touchDown, touchDown);
         PixelAodLog.log("pixel-udfps-stable-pressed-carrier", () ->
                 "Pixel UDFPS stable pressed carrier source=" + source
                         + " touchDown=" + touchDown

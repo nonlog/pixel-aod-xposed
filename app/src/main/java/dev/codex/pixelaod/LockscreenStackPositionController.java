@@ -44,13 +44,34 @@ final class LockscreenStackPositionController {
         return lastReclaimedTopPaddingPx > 0;
     }
 
+    private static final long BOUNCER_CLEARANCE_SETTLE_WINDOW_MS = 280L;
+
     static boolean shouldFreezeCompactClockClearanceLift(boolean reclaimedTopPadding,
             int barState, boolean qsExpanded, boolean ntfCenterTransitionActive,
             float notificationDragAmount, int stackOwnScrollYPx) {
+        return shouldFreezeCompactClockClearanceLift(
+                reclaimedTopPadding, barState, qsExpanded, ntfCenterTransitionActive,
+                notificationDragAmount, stackOwnScrollYPx, false, 1.0f, 0f);
+    }
+
+    static boolean shouldFreezeCompactClockClearanceLift(boolean reclaimedTopPadding,
+            int barState, boolean qsExpanded, boolean ntfCenterTransitionActive,
+            float notificationDragAmount, int stackOwnScrollYPx,
+            boolean bouncerOrOccludedTransitionActive, float panelExpansionFraction,
+            float stackTranslationYPx) {
         if (reclaimedTopPadding) {
             return true;
         }
-        if (barState != 1 || qsExpanded || ntfCenterTransitionActive) {
+        if (barState != 1 || qsExpanded || ntfCenterTransitionActive
+                || bouncerOrOccludedTransitionActive) {
+            return true;
+        }
+        if (Float.isFinite(panelExpansionFraction)
+                && panelExpansionFraction >= 0f
+                && panelExpansionFraction < 0.995f) {
+            return true;
+        }
+        if (Float.isFinite(stackTranslationYPx) && Math.abs(stackTranslationYPx) > 1.0f) {
             return true;
         }
         return notificationDragAmount > 0.5f || stackOwnScrollYPx > 0;
@@ -58,16 +79,34 @@ final class LockscreenStackPositionController {
 
     static boolean isLockedShadeOrShadeTransitionActive(View stackScroller) {
         int ownScrollY = 0;
+        float stackTranslationY = 0f;
         if (stackScroller != null) {
             ownScrollY = Math.max(stackScroller.getScrollY(),
                     readIntMethodOrFallback(stackScroller, "getOwnScrollY", 0));
+            stackTranslationY = stackScroller.getTranslationY();
         }
+        boolean bouncerTransitionOrSettling =
+                NativeKeyguardSceneEligibility.isBouncerOrOccludedTransitionOrSettling(
+                        PixelAodRuntimeState.nativeKeyguardSceneSnapshot(),
+                        android.os.SystemClock.uptimeMillis(),
+                        BOUNCER_CLEARANCE_SETTLE_WINDOW_MS);
         Object controller = lastPanelController.get();
+        if (controller == null && stackScroller != null) {
+            Object candidate = readFieldOrNull(stackScroller, "mNotificationPanelController");
+            if (candidate != null) {
+                controller = candidate;
+                lastPanelController = new WeakReference<>(candidate);
+            }
+        }
         if (controller == null) {
-            return ownScrollY > 0;
+            return ownScrollY > 0
+                    || bouncerTransitionOrSettling
+                    || Math.abs(stackTranslationY) > 1.0f;
         }
         int barState = readIntField(controller, "mBarState", 1);
         boolean qsExpanded = isQsExpanded();
+        boolean bouncerActive = bouncerTransitionOrSettling || isBouncerShowingOnPanel(controller);
+        float panelExpansionFraction = readFloatField(controller, "mExpandedFraction", 1.0f);
         Object shadeTransitionEx = readFieldOrNull(
                 controller, "mLockscreenShadeTransitionControllerEx");
         boolean ntfCenterActive = Boolean.TRUE.equals(
@@ -82,7 +121,8 @@ final class LockscreenStackPositionController {
             dragAmount = ((Number) dragObj).floatValue();
         }
         return shouldFreezeCompactClockClearanceLift(
-                false, barState, qsExpanded, ntfCenterActive, dragAmount, ownScrollY);
+                false, barState, qsExpanded, ntfCenterActive, dragAmount, ownScrollY,
+                bouncerActive, panelExpansionFraction, stackTranslationY);
     }
 
     static boolean shouldUseFallbackContentOverride(boolean nativeSuppressHookInstalled,
@@ -533,6 +573,34 @@ final class LockscreenStackPositionController {
         return false;
     }
 
+    static int currentBarState(int fallback) {
+        Object controller = lastPanelController.get();
+        return controller != null ? readIntField(controller, "mBarState", fallback) : fallback;
+    }
+
+    static float currentQsExpansionFraction() {
+        Object controller = lastPanelController.get();
+        if (controller == null) {
+            return 0f;
+        }
+        return readFloatField(controller, "mQsExpansionFraction", 0f);
+    }
+
+    static boolean isPanelBouncerShowing() {
+        return isBouncerShowingOnPanel(lastPanelController.get());
+    }
+
+    private static boolean isBouncerShowingOnPanel(Object controller) {
+        if (controller == null) {
+            return false;
+        }
+        Object showing = readFieldOrNull(controller, "mBouncerShowing");
+        if (showing instanceof Boolean && (Boolean) showing) {
+            return true;
+        }
+        return Boolean.TRUE.equals(invokeBooleanMethod(controller, "isBouncerShowing"));
+    }
+
     private static Object readFieldOrNull(Object owner, String name) {
         if (owner == null) {
             return null;
@@ -555,6 +623,11 @@ final class LockscreenStackPositionController {
     private static int readIntField(Object owner, String name, int fallback) {
         Object value = readFieldOrNull(owner, name);
         return value instanceof Number ? ((Number) value).intValue() : fallback;
+    }
+
+    private static float readFloatField(Object owner, String name, float fallback) {
+        Object value = readFieldOrNull(owner, name);
+        return value instanceof Number ? ((Number) value).floatValue() : fallback;
     }
 
     private static void writeIntField(Object owner, String name, int value) {

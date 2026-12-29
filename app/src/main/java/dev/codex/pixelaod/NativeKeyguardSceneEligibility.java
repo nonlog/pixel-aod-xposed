@@ -38,9 +38,17 @@ final class NativeKeyguardSceneEligibility {
     private float value = Float.NaN;
     private String owner = "unknown";
     private String source = "none";
+    private long lastBouncerActivityUptimeMs = Long.MIN_VALUE;
+    private long lastBouncerOrOccludedActivityUptimeMs = Long.MIN_VALUE;
 
     synchronized Snapshot observe(String fromName, String toName, float transitionValue,
             String phaseName, String ownerName, String eventSource) {
+        return observe(fromName, toName, transitionValue, phaseName, ownerName, eventSource,
+                currentUptimeMillisSafe());
+    }
+
+    synchronized Snapshot observe(String fromName, String toName, float transitionValue,
+            String phaseName, String ownerName, String eventSource, long nowUptimeMs) {
         generation++;
         from = parseScene(fromName);
         to = parseScene(toName);
@@ -48,6 +56,12 @@ final class NativeKeyguardSceneEligibility {
         value = normalizeProgress(transitionValue);
         owner = normalize(ownerName);
         source = normalize(eventSource);
+        if (isBouncerScene(from) || isBouncerScene(to)) {
+            lastBouncerActivityUptimeMs = nowUptimeMs;
+        }
+        if (isBouncerOrOccludedScene(from) || isBouncerOrOccludedScene(to)) {
+            lastBouncerOrOccludedActivityUptimeMs = nowUptimeMs;
+        }
         return snapshotLocked();
     }
 
@@ -62,7 +76,8 @@ final class NativeKeyguardSceneEligibility {
 
     private Snapshot snapshotLocked() {
         Boolean allowed = presentationDecision(from, to, phase);
-        return new Snapshot(generation, from, to, phase, value, owner, source, allowed);
+        return new Snapshot(generation, from, to, phase, value, owner, source, allowed,
+                lastBouncerActivityUptimeMs, lastBouncerOrOccludedActivityUptimeMs);
     }
 
     static Boolean presentationDecision(Scene from, Scene to, Phase phase) {
@@ -137,6 +152,80 @@ final class NativeKeyguardSceneEligibility {
         return isAmbientScene(from) || isAmbientScene(to);
     }
 
+    static boolean isBouncerScene(Scene scene) {
+        return scene == Scene.PRIMARY_BOUNCER || scene == Scene.ALTERNATE_BOUNCER;
+    }
+
+    static boolean isBouncerOrOccludedScene(Scene scene) {
+        return isBouncerScene(scene) || scene == Scene.OCCLUDED;
+    }
+
+    static boolean isBouncerOrOccludedTransitionOrSettling(Snapshot snapshot,
+            long nowUptimeMs, long settleWindowMs) {
+        if (snapshot == null) {
+            return false;
+        }
+        if (snapshot.phase == Phase.STARTED || snapshot.phase == Phase.RUNNING) {
+            if (isBouncerOrOccludedScene(snapshot.from) || isBouncerOrOccludedScene(snapshot.to)) {
+                return true;
+            }
+        } else if (snapshot.phase == Phase.FINISHED) {
+            if (isBouncerOrOccludedScene(snapshot.to)) {
+                return true;
+            }
+            if (snapshot.to == Scene.GONE || isAmbientScene(snapshot.to)
+                    || snapshot.to == Scene.OFF) {
+                return false;
+            }
+        } else if (snapshot.phase == Phase.CANCELED && isBouncerOrOccludedScene(snapshot.from)) {
+            return true;
+        }
+        if (settleWindowMs > 0L
+                && snapshot.lastBouncerOrOccludedActivityUptimeMs != Long.MIN_VALUE) {
+            long elapsed = nowUptimeMs - snapshot.lastBouncerOrOccludedActivityUptimeMs;
+            return elapsed >= 0L && elapsed <= settleWindowMs;
+        }
+        return false;
+    }
+
+    static boolean isBouncerActiveOrRecentlyExiting(Snapshot snapshot,
+            long nowUptimeMs, long graceWindowMs) {
+        if (snapshot == null) {
+            return false;
+        }
+        if (snapshot.phase == Phase.STARTED || snapshot.phase == Phase.RUNNING) {
+            if (isBouncerScene(snapshot.from) || isBouncerScene(snapshot.to)) {
+                return true;
+            }
+        } else if (snapshot.phase == Phase.FINISHED) {
+            if (isBouncerScene(snapshot.to)) {
+                return true;
+            }
+            if (snapshot.to == Scene.GONE || isAmbientScene(snapshot.to)
+                    || snapshot.to == Scene.OFF) {
+                return false;
+            }
+        } else if (snapshot.phase == Phase.CANCELED && isBouncerScene(snapshot.from)) {
+            return true;
+        }
+        if (graceWindowMs > 0L && snapshot.lastBouncerActivityUptimeMs != Long.MIN_VALUE) {
+            long elapsed = nowUptimeMs - snapshot.lastBouncerActivityUptimeMs;
+            return elapsed >= 0L && elapsed <= graceWindowMs;
+        }
+        return false;
+    }
+
+    private static long currentUptimeMillisSafe() {
+        try {
+            long uptime = android.os.SystemClock.uptimeMillis();
+            if (uptime > 0L) {
+                return uptime;
+            }
+        } catch (Throwable ignored) {
+        }
+        return System.nanoTime() / 1_000_000L;
+    }
+
     private static boolean isAmbientScene(Scene scene) {
         return scene == Scene.AOD || scene == Scene.DOZING;
     }
@@ -207,9 +296,18 @@ final class NativeKeyguardSceneEligibility {
         final String owner;
         final String source;
         final Boolean presentationAllowed;
+        final long lastBouncerActivityUptimeMs;
+        final long lastBouncerOrOccludedActivityUptimeMs;
 
         Snapshot(long generation, Scene from, Scene to, Phase phase, float value,
                 String owner, String source, Boolean presentationAllowed) {
+            this(generation, from, to, phase, value, owner, source, presentationAllowed,
+                    Long.MIN_VALUE, Long.MIN_VALUE);
+        }
+
+        Snapshot(long generation, Scene from, Scene to, Phase phase, float value,
+                String owner, String source, Boolean presentationAllowed,
+                long lastBouncerActivityUptimeMs, long lastBouncerOrOccludedActivityUptimeMs) {
             this.generation = generation;
             this.from = from;
             this.to = to;
@@ -218,6 +316,8 @@ final class NativeKeyguardSceneEligibility {
             this.owner = owner;
             this.source = source;
             this.presentationAllowed = presentationAllowed;
+            this.lastBouncerActivityUptimeMs = lastBouncerActivityUptimeMs;
+            this.lastBouncerOrOccludedActivityUptimeMs = lastBouncerOrOccludedActivityUptimeMs;
         }
 
         boolean hasAuthoritativeDecision() {
