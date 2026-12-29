@@ -74,4 +74,18 @@ public final class LockscreenNotificationClearancePolicyTest {
         assertFalse(LockscreenNotificationClearancePolicy.isLockscreenRowTop(H, H * 0.09f));
         assertFalse(LockscreenNotificationClearancePolicy.isLockscreenRowTop(H, H * 0.37f));
     }
+
+    @Test
+    public void wakeStableRowTopPrefersLiveVisibleThenLayoutThenLastKnown() {
+        assertEquals(864f, LockscreenNotificationClearancePolicy.resolveStableNotificationRowTopPx(
+                864f, 870f, 880f, true, true), 0.01f);
+        assertEquals(864f, LockscreenNotificationClearancePolicy.resolveStableNotificationRowTopPx(
+                Float.NaN, 864f, 880f, true, true), 0.01f);
+        assertEquals(880f, LockscreenNotificationClearancePolicy.resolveStableNotificationRowTopPx(
+                Float.NaN, Float.NaN, 880f, true, true), 0.01f);
+        assertTrue(Float.isNaN(LockscreenNotificationClearancePolicy.resolveStableNotificationRowTopPx(
+                Float.NaN, Float.NaN, 880f, true, false)));
+        assertTrue(Float.isNaN(LockscreenNotificationClearancePolicy.resolveStableNotificationRowTopPx(
+                Float.NaN, 864f, 880f, false, true)));
+    }
 }

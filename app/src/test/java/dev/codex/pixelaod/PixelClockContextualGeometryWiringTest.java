@@ -148,8 +148,28 @@ public final class PixelClockContextualGeometryWiringTest {
         assertTrue(present.contains("else if (aodContentCurrentlyVisible && contextualCurrentlyVisible)"));
         assertTrue(host.contains("PixelFlashlightSmartspacePolicy.COMPACT_CLOCK_GAP_DP"));
         assertTrue(host.contains("PixelFlashlightSmartspacePolicy.COMPACT_INFO_GAP_DP"));
-        assertTrue(host.contains("compactClockVisualBottom(metricSet, glyphTargets, 0f)"));
+        assertTrue(host.contains("compactClockVisualBottom(metricSet, glyphTargets, clockBurnY)"));
         assertTrue(host.contains("applyContextualPositionTarget"));
         assertTrue(host.contains("applyContextualAccentColor"));
+    }
+
+    @Test
+    public void wakeContextualAnchorEliminatesDoubleBurnInAndPreLayoutLiftDrift() throws Exception {
+        String host = source("PixelClockHostView");
+        String infoTargets = section(host,
+                "private void applyInformationTargets",
+                "private void applyContextualPositionTarget");
+        assertTrue(infoTargets.contains("float clockBurnY = presentation.dozing() ? burnInY : 0f;"));
+        assertTrue(infoTargets.contains(
+                "compactClockVisualBottom(metricSet, glyphTargets, clockBurnY)"));
+        String lift = section(host,
+                "private float resolveCompactLockscreenNotificationLiftPx",
+                "private static float maxCompactDigitVisualHeightPx");
+        assertTrue(lift.contains("resolveStableNotificationRowTopPx"));
+        assertTrue(lift.contains("measureContextualHeightPx(activeContextual)"));
+        String reveal = section(host,
+                "private void scheduleAodExitContextualReveal()",
+                "private void cancelAodExitContextualDeferral()");
+        assertTrue(reveal.contains("primeContextualGeometryTarget(displayed)"));
     }
 }

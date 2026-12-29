@@ -61,4 +61,30 @@ final class LockscreenNotificationClearancePolicy {
         lift = Math.max(lift, topLimit);
         return Math.min(0f, lift);
     }
+
+    /**
+     * Resolves a stable first-notification-row top coordinate across AOD-to-lockscreen wake.
+     *
+     * <p>During wake start, {@link LockscreenStackAodTransitionController} and ColorOS hold the
+     * notification stack or child rows at {@code alpha <= 0.05f} (or temporarily {@code INVISIBLE})
+     * while the wallpaper brightens. Falling back to the laid-out row geometry first, and then to
+     * the last known lockscreen row top when rows are still pending, prevents the compact clock and
+     * contextual row from animating toward an unlifted target and snapping upward mid-wake.</p>
+     */
+    static float resolveStableNotificationRowTopPx(float liveVisibleRowTopPx,
+            float liveLayoutRowTopPx, float lastKnownRowTopPx,
+            boolean wakeStackTransitionActive, boolean hasPendingNotifications) {
+        if (!Float.isNaN(liveVisibleRowTopPx)) {
+            return liveVisibleRowTopPx;
+        }
+        if (wakeStackTransitionActive) {
+            if (!Float.isNaN(liveLayoutRowTopPx)) {
+                return liveLayoutRowTopPx;
+            }
+            if (hasPendingNotifications && !Float.isNaN(lastKnownRowTopPx)) {
+                return lastKnownRowTopPx;
+            }
+        }
+        return Float.NaN;
+    }
 }

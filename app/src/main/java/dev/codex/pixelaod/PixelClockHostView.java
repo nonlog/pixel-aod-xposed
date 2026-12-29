@@ -214,6 +214,7 @@ final class PixelClockHostView extends FrameLayout {
     private float contextualTargetTopPx;
     private float lastCompactClockVisualBottomPx;
     private boolean lastCompactClockVisualBottomDozing;
+    private float lastCompactClockVisualBottomLiftPx;
     private int lastContextualGravity = Integer.MIN_VALUE;
     private String lastInfoDate;
     private String lastInfoWeek;
@@ -223,6 +224,7 @@ final class PixelClockHostView extends FrameLayout {
     private WeakReference<View> notificationStackScrollerRef;
     private float appliedLockscreenClockLiftPx;
     private float cachedNotificationRowTopPx = Float.NaN;
+    private float lastKnownLockscreenNotificationRowTopPx = Float.NaN;
     private long lastNotificationRowScanMs;
     private long lastScrollerMissLogMs;
     private boolean notificationClearanceObserverRegistered;
@@ -1183,7 +1185,7 @@ final class PixelClockHostView extends FrameLayout {
             lastLockscreenContextualCard = displayedCard;
             if (displayedCard.isVisible()) {
                 lastLockscreenContextualHeightPx = stableContextualHeightPx(
-                        displayedCard, contextualGroup.getMeasuredHeight());
+                        displayedCard, measureContextualHeightPx(displayedCard));
             } else {
                 lastLockscreenContextualHeightPx = 0;
             }
@@ -1277,6 +1279,7 @@ final class PixelClockHostView extends FrameLayout {
             if (!displayed.isVisible()) {
                 return;
             }
+            primeContextualGeometryTarget(displayed);
             contextualGroup.animate().cancel();
             contextualGroup.setVisibility(VISIBLE);
             if (SystemAnimationScalePolicy.shouldAnimate(true)) {
@@ -1417,16 +1420,16 @@ final class PixelClockHostView extends FrameLayout {
     private void onContextualDisplayedContentChanged() {
         ContextualAtAGlanceCard displayedCard =
                 ContextualAtAGlancePresentation.displayed(contextualGroup);
+        applyContextualIconGeometry(displayedCard);
         if (!presentation.dozing()) {
             lastLockscreenContextualCard = displayedCard;
             if (displayedCard.isVisible()) {
                 lastLockscreenContextualHeightPx = stableContextualHeightPx(
-                        displayedCard, contextualGroup.getMeasuredHeight());
+                        displayedCard, measureContextualHeightPx(displayedCard));
             } else {
                 lastLockscreenContextualHeightPx = 0;
             }
         }
-        applyContextualIconGeometry(displayedCard);
         stableLargeForecastContentWidthPx = Float.NaN;
         updateStableLargeForecastCard(displayedCard);
         primeContextualGeometryTarget(displayedCard);
@@ -1468,6 +1471,10 @@ final class PixelClockHostView extends FrameLayout {
                             getWidth(), contextualVisibleContentWidthPx(), defaultContextualX,
                             displayedCentered);
             float targetX = contextualX + (presentation.dozing() ? burnInX : 0f);
+            if (contextualTranslationXAnimator != null) {
+                contextualTranslationXAnimator.cancel();
+                contextualTranslationXAnimator = null;
+            }
             if (Math.abs(contextualGroup.getTranslationX() - targetX) >= 0.5f) {
                 contextualGroup.setTranslationX(targetX);
             }
@@ -1488,6 +1495,10 @@ final class PixelClockHostView extends FrameLayout {
                         dateY, dateGroup.getMeasuredHeight(), hasVisibleWeatherGroupRow(),
                         dateY, weatherGroup.getMeasuredHeight(), contextualGapPx);
                 contextualTargetTopPx = contextualY + (presentation.dozing() ? burnInY : 0f);
+                if (contextualTranslationYAnimator != null) {
+                    contextualTranslationYAnimator.cancel();
+                    contextualTranslationYAnimator = null;
+                }
                 if (Math.abs(contextualGroup.getTranslationY() - contextualTargetTopPx) >= 0.5f) {
                     contextualGroup.setTranslationY(contextualTargetTopPx);
                 }
@@ -1497,12 +1508,17 @@ final class PixelClockHostView extends FrameLayout {
         if (presentation.visualScene() != PixelClockPresentationModel.Scene.SMALL) {
             return;
         }
+        PixelClockGeometryPolicy.SurfaceTarget surface = currentSurfaceTarget();
+        GlyphSet clockSet = metricGlyphSet();
+        float compactLiftPx = presentation.dozing()
+                ? 0f
+                : resolveCompactLockscreenNotificationLiftPx(
+                        clockSet != null ? clockSet : compactSet, surface, false);
         float top = getHeight() * compactInfoYRatio() + dp(compactInfoYOffsetDp());
         if (presentation.dozing()) {
             top += compactAodVerticalOffsetPx();
         } else {
-            top += resolveCompactLockscreenNotificationLiftPx(
-                    compactSet, currentSurfaceTarget(), false);
+            top += compactLiftPx;
         }
         boolean reserveWeatherSlot =
                 PixelClockContextualLayoutPolicy.reserveSmallAodWeatherSlot(
@@ -1517,25 +1533,21 @@ final class PixelClockHostView extends FrameLayout {
                 compactInfoToContextualGapPx(displayedCard));
         float compactClockBottomPx = 0f;
         if (lastCompactClockVisualBottomPx > 0f
-                && lastCompactClockVisualBottomDozing == presentation.dozing()) {
+                && lastCompactClockVisualBottomDozing == presentation.dozing()
+                && Math.abs(lastCompactClockVisualBottomLiftPx - compactLiftPx) < 0.5f) {
             compactClockBottomPx = lastCompactClockVisualBottomPx;
-        } else {
-            PixelClockGeometryPolicy.SurfaceTarget surface = currentSurfaceTarget();
-            GlyphSet clockSet = metricGlyphSet();
-            if (surface != null && clockSet != null) {
-                float clockTopPx = getHeight() * surface.topRatio + dp(surface.topDp);
-                if (presentation.dozing()) {
-                    clockTopPx += compactAodVerticalOffsetPx();
-                } else {
-                    clockTopPx += resolveCompactLockscreenNotificationLiftPx(
-                            clockSet, surface, false);
-                }
-                float digitHeightPx = maxCompactDigitVisualHeightPx(clockSet) * surface.scale;
-                if (digitHeightPx <= 0f) {
-                    digitHeightPx = dp(60f);
-                }
-                compactClockBottomPx = clockTopPx + digitHeightPx;
+        } else if (surface != null && clockSet != null) {
+            float clockTopPx = getHeight() * surface.topRatio + dp(surface.topDp);
+            if (presentation.dozing()) {
+                clockTopPx += compactAodVerticalOffsetPx();
+            } else {
+                clockTopPx += compactLiftPx;
             }
+            float digitHeightPx = maxCompactDigitVisualHeightPx(clockSet) * surface.scale;
+            if (digitHeightPx <= 0f) {
+                digitHeightPx = dp(60f);
+            }
+            compactClockBottomPx = clockTopPx + digitHeightPx;
         }
         if (compactClockBottomPx > 0f) {
             contextualY = Math.max(contextualY,
@@ -1548,8 +1560,16 @@ final class PixelClockHostView extends FrameLayout {
         float yOffset = presentation.dozing() ? burnInY : 0f;
         contextualTargetTopPx = contextualY + yOffset;
         float targetX = contextualX + xOffset;
+        if (contextualTranslationXAnimator != null) {
+            contextualTranslationXAnimator.cancel();
+            contextualTranslationXAnimator = null;
+        }
         if (Math.abs(contextualGroup.getTranslationX() - targetX) >= 0.5f) {
             contextualGroup.setTranslationX(targetX);
+        }
+        if (contextualTranslationYAnimator != null) {
+            contextualTranslationYAnimator.cancel();
+            contextualTranslationYAnimator = null;
         }
         if (Math.abs(contextualGroup.getTranslationY() - contextualTargetTopPx) >= 0.5f) {
             contextualGroup.setTranslationY(contextualTargetTopPx);
@@ -1702,7 +1722,7 @@ final class PixelClockHostView extends FrameLayout {
 
     private float contextualFallbackHeightPx(ContextualAtAGlanceCard card) {
         if (card != null && card.hasSubtitle()) {
-            return dp(43);
+            return dp(50);
         }
         if (card != null && card.kind == ContextualAtAGlanceCard.Kind.FLASHLIGHT) {
             return dp(Math.max(contextualTextSizeDp(card),
@@ -1713,6 +1733,32 @@ final class PixelClockHostView extends FrameLayout {
                 card != null && card.kind == ContextualAtAGlanceCard.Kind.CALENDAR_EVENT
                         && ContextualAtAGlanceCalendarIcon.usesApplicationIcon(getContext())
                         ? ContextualAtAGlanceCalendarIcon.APPLICATION_ICON_SIZE_DP : 0));
+    }
+
+    private int measureContextualHeightPx(ContextualAtAGlanceCard card) {
+        if (card == null || !card.isVisible()) {
+            return 0;
+        }
+        int measured = contextualGroup.getMeasuredHeight();
+        if (measured > 0 && !contextualGroup.isLayoutRequested()) {
+            return measured;
+        }
+        int hostWidth = getWidth();
+        if (hostWidth <= 0) {
+            return measured;
+        }
+        int maxRowWidth = Math.max(0, hostWidth - dp(64));
+        if (maxRowWidth <= 0) {
+            return measured;
+        }
+        try {
+            contextualGroup.measure(
+                    MeasureSpec.makeMeasureSpec(maxRowWidth, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+            return contextualGroup.getMeasuredHeight();
+        } catch (Throwable ignored) {
+            return measured;
+        }
     }
 
     private int stableContextualHeightPx(ContextualAtAGlanceCard card, int measuredHeightPx) {
@@ -2975,11 +3021,14 @@ final class PixelClockHostView extends FrameLayout {
         float compactClockBottomPx = 0f;
         if (presentation.visualScene() != PixelClockPresentationModel.Scene.LARGE
                 && metricSet != null && glyphTargets != null) {
-            compactClockBottomPx = compactClockVisualBottom(metricSet, glyphTargets, 0f);
+            float clockBurnY = presentation.dozing() ? burnInY : 0f;
+            compactClockBottomPx = compactClockVisualBottom(metricSet, glyphTargets, clockBurnY);
             if (presentation.visualScene() == PixelClockPresentationModel.Scene.SMALL
                     && compactClockBottomPx > 0f) {
                 lastCompactClockVisualBottomPx = compactClockBottomPx;
                 lastCompactClockVisualBottomDozing = presentation.dozing();
+                lastCompactClockVisualBottomLiftPx = presentation.dozing()
+                        ? 0f : appliedLockscreenClockLiftPx;
             }
         }
         contextualY = compactClockBottomPx > 0f
@@ -3346,7 +3395,8 @@ final class PixelClockHostView extends FrameLayout {
                         ? PixelClockGeometryPolicy.LS_SMALL_LOWER
                         : PixelClockGeometryPolicy.LS_SMALL);
         float unliftedClockTopPx = getHeight() * surface.topRatio + dp(surface.topDp);
-        float digitHeightPx = maxCompactDigitVisualHeightPx(compactSet) * surface.scale;
+        GlyphSet compactMetricSet = morphRuntime != null ? largeSet : compactSet;
+        float digitHeightPx = maxCompactDigitVisualHeightPx(compactMetricSet) * surface.scale;
         if (digitHeightPx <= 0f) {
             digitHeightPx = dp(60f);
         }
@@ -3387,7 +3437,7 @@ final class PixelClockHostView extends FrameLayout {
                             compactInfoToContextualGapPx(activeContextual));
             int measuredH = presentation.dozing()
                     ? lastLockscreenContextualHeightPx
-                    : contextualGroup.getMeasuredHeight();
+                    : measureContextualHeightPx(activeContextual);
             int contextualH = stableContextualHeightPx(activeContextual, measuredH);
             groupBottomLocalPx = Math.max(groupBottomLocalPx,
                     unliftedContextualTopPx + contextualH);
@@ -3527,7 +3577,28 @@ final class PixelClockHostView extends FrameLayout {
         if (forceScan || Float.isNaN(cachedNotificationRowTopPx)
                 || now - lastNotificationRowScanMs >= 150L) {
             lastNotificationRowScanMs = now;
-            cachedNotificationRowTopPx = firstVisibleNotificationRowTopPx(scroller);
+            boolean wakeStackTransitionActive =
+                    LockscreenStackAodTransitionController.currentMode()
+                            != LockscreenStackAodTransitionPolicy.Mode.IDLE
+                            || hasPendingAodToLockscreenAnimation();
+            float liveVisibleRowTop = firstVisibleNotificationRowTopPx(scroller, true);
+            float liveLayoutRowTop = (Float.isNaN(liveVisibleRowTop) && wakeStackTransitionActive)
+                    ? firstVisibleNotificationRowTopPx(scroller, false)
+                    : Float.NaN;
+            boolean hasPendingNotifications = wakeStackTransitionActive
+                    && (presentation.content().kind()
+                            != PixelClockPresentationModel.AodContent.Kind.EMPTY
+                            || hasAnyNotificationRowChild(scroller, 0));
+            cachedNotificationRowTopPx =
+                    LockscreenNotificationClearancePolicy.resolveStableNotificationRowTopPx(
+                            liveVisibleRowTop, liveLayoutRowTop,
+                            lastKnownLockscreenNotificationRowTopPx,
+                            wakeStackTransitionActive, hasPendingNotifications);
+            if (!wakeStackTransitionActive) {
+                lastKnownLockscreenNotificationRowTopPx = liveVisibleRowTop;
+            } else if (!Float.isNaN(liveVisibleRowTop)) {
+                lastKnownLockscreenNotificationRowTopPx = liveVisibleRowTop;
+            }
         }
         float unliftedClockTopPx = getHeight() * surface.topRatio + dp(surface.topDp);
         float unliftedClockBottomPx = unliftedClockTopPx
@@ -3555,7 +3626,7 @@ final class PixelClockHostView extends FrameLayout {
                             unliftedInfoTopPx, dateHeight, weatherVisible,
                             unliftedWeatherTopPx, weatherHeight,
                             compactInfoToContextualGapPx(activeContextual));
-            int measuredH = contextualGroup.getMeasuredHeight();
+            int measuredH = measureContextualHeightPx(activeContextual);
             int contextualH = stableContextualHeightPx(activeContextual, measuredH);
             unliftedGroupBottomPx = Math.max(unliftedGroupBottomPx,
                     unliftedContextualTopPx + contextualH);
@@ -3640,11 +3711,11 @@ final class PixelClockHostView extends FrameLayout {
         return "";
     }
 
-    private float firstVisibleNotificationRowTopPx(View scroller) {
+    private float firstVisibleNotificationRowTopPx(View scroller, boolean requireVisibleAlpha) {
         int[] hostLoc = new int[2];
         getLocationOnScreen(hostLoc);
         float[] best = new float[]{Float.NaN};
-        scanNotificationRows(scroller, best, 0);
+        scanNotificationRows(scroller, best, 0, requireVisibleAlpha);
         if (Float.isNaN(best[0])) {
             return Float.NaN;
         }
@@ -3654,7 +3725,8 @@ final class PixelClockHostView extends FrameLayout {
         return best[0] - baseHostTop;
     }
 
-    private void scanNotificationRows(View view, float[] best, int depth) {
+    private void scanNotificationRows(View view, float[] best, int depth,
+            boolean requireVisibleAlpha) {
         if (!(view instanceof ViewGroup) || depth > 10) {
             return;
         }
@@ -3662,18 +3734,12 @@ final class PixelClockHostView extends FrameLayout {
         int count = group.getChildCount();
         for (int i = 0; i < count; i++) {
             View child = group.getChildAt(i);
-            if (child.getVisibility() != VISIBLE || child.getAlpha() <= 0.05f
+            if (child.getVisibility() != VISIBLE
+                    || (requireVisibleAlpha && child.getAlpha() <= 0.05f)
                     || child.getHeight() <= 0) {
                 continue;
             }
-            String idName = resourceEntryName(child).toLowerCase(Locale.US);
-            String className = child.getClass().getName().toLowerCase(Locale.US);
-            if (idName.contains("expandablenotificationrow")
-                    || className.contains("expandablenotificationrow")
-                    || className.contains("mediacontainerview")
-                    || className.contains("mediaheaderview")
-                    || idName.contains("media_carousel")
-                    || idName.contains("qs_media_controls")) {
+            if (isNotificationOrMediaRowView(child)) {
                 int[] loc = new int[2];
                 child.getLocationOnScreen(loc);
                 float top = loc[1];
@@ -3682,8 +3748,40 @@ final class PixelClockHostView extends FrameLayout {
                 }
                 continue;
             }
-            scanNotificationRows(child, best, depth + 1);
+            scanNotificationRows(child, best, depth + 1, requireVisibleAlpha);
         }
+    }
+
+    private boolean hasAnyNotificationRowChild(View view, int depth) {
+        if (!(view instanceof ViewGroup) || depth > 10) {
+            return false;
+        }
+        ViewGroup group = (ViewGroup) view;
+        int count = group.getChildCount();
+        for (int i = 0; i < count; i++) {
+            View child = group.getChildAt(i);
+            if (child.getVisibility() == GONE) {
+                continue;
+            }
+            if (isNotificationOrMediaRowView(child)) {
+                return true;
+            }
+            if (hasAnyNotificationRowChild(child, depth + 1)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isNotificationOrMediaRowView(View child) {
+        String idName = resourceEntryName(child).toLowerCase(Locale.US);
+        String className = child.getClass().getName().toLowerCase(Locale.US);
+        return idName.contains("expandablenotificationrow")
+                || className.contains("expandablenotificationrow")
+                || className.contains("mediacontainerview")
+                || className.contains("mediaheaderview")
+                || idName.contains("media_carousel")
+                || idName.contains("qs_media_controls");
     }
 
     private float resolveLockscreenWidgetShiftUpPx(PixelClockGeometryPolicy.SurfaceTarget surface) {
@@ -3708,11 +3806,10 @@ final class PixelClockHostView extends FrameLayout {
                         ? ContextualAtAGlancePresentation.current(contextualGroup)
                         : ContextualAtAGlancePresentation.displayed(contextualGroup);
         if (activeContextual.isVisible()
-                && contextualGroup.getVisibility() == VISIBLE
                 && !aodEntryContextualFadeOutActive) {
             float gapPx = activeContextual.hasSubtitle()
                     ? dp(14) : dp(PixelAodVisualStyle.LARGE_INFO_ROW_GAP_DP);
-            float contextualHeight = Math.max(contextualGroup.getMeasuredHeight(),
+            float contextualHeight = Math.max(measureContextualHeightPx(activeContextual),
                     contextualFallbackHeightPx(activeContextual));
             stackBottom += gapPx + contextualHeight;
         }
