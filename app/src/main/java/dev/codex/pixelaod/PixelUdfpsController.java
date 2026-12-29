@@ -580,6 +580,32 @@ final class PixelUdfpsController {
         }
     }
 
+    static void arm2001EntryBridgeIfReady(Context context, String reason) {
+        if (context == null || !isReplacementEnabled(context)) {
+            return;
+        }
+        float cx = lastObservedUdfpsCenterXPx;
+        float cy = lastObservedUdfpsCenterYPx;
+        if (!(cx > 0f && cy > 0f)) {
+            Object uiMech = lastUiMech.get();
+            ImageView icon = findFingerprintIcon(uiMech);
+            if (icon != null && icon.getWidth() > 0 && icon.getHeight() > 0
+                    && icon.isAttachedToWindow()) {
+                int[] loc = new int[2];
+                try {
+                    icon.getLocationOnScreen(loc);
+                    recordObservedUdfpsIconBounds(icon);
+                    cx = loc[0] + icon.getWidth() / 2f;
+                    cy = loc[1] + icon.getHeight() / 2f;
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        if (cx > 0f && cy > 0f) {
+            PixelUdfps2001EntryBridge.armForNonLockscreenAodEntry(context, cx, cy, reason);
+        }
+    }
+
     static Object lastUiMech() {
         return lastUiMech.get();
     }
@@ -1058,6 +1084,9 @@ final class PixelUdfpsController {
                 hideDimmedIconOverlaySynchronized(icon);
             } else {
                 hideDimmedIconOverlay(icon);
+            }
+            if (primaryVisible && displayInDoze && aod && !interactiveOrWaking) {
+                PixelUdfps2001EntryBridge.handOffToPrimaryIcon(icon, source);
             }
         }
         ImageView pressedIcon = findPressedIcon(uiMech);

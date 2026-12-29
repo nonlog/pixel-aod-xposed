@@ -3576,6 +3576,7 @@ final class PixelAodHook {
         workshopFpTouchDown = fingerDown;
         noteAodBiometricTouchActivity(fingerDown, reason);
         if (fingerDown) {
+            PixelUdfps2001EntryBridge.hideImmediately("fp-touch:" + reason);
             releaseWorkshopPreDozeFpAlphaClamp(reason);
         } else {
             LockscreenStackAodTransitionController.onWakeGateStateChanged(
@@ -5589,6 +5590,9 @@ final class PixelAodHook {
                     if (!fromLockscreen) {
                         suppressKnownStockAodBeforeDream(source);
                         ActiveClockRendererController.prepareNonLockscreenAodEntry(source);
+                        PixelUdfpsController.arm2001EntryBridgeIfReady(context, source);
+                    } else {
+                        PixelUdfps2001EntryBridge.hideImmediately("from-lockscreen-sleep");
                     }
                 });
                 ModernHookBridge.hookAfter(method, param ->
@@ -5834,6 +5838,7 @@ final class PixelAodHook {
                 hooks++;
             } else if ("onStartedWakingUp".equals(name)) {
                 ModernHookBridge.hookBefore(method, param -> {
+                    PixelUdfps2001EntryBridge.hideImmediately("KeyguardService#onStartedWakingUp");
                     lastWakeFromDozeUptimeMs = SystemClock.uptimeMillis();
                     if (workshopFpTouchDown
                             || isBiometricAuthUiActive()
