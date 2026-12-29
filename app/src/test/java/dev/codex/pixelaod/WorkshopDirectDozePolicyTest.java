@@ -540,8 +540,8 @@ public class WorkshopDirectDozePolicyTest {
     }
 
     @Test
-    public void zerosDreamingFpDelayOnlyForEligible2001DirectDoze() {
-        assertTrue(WorkshopDirectDozePolicy.shouldZeroDreamingFpDelay(
+    public void keepsStockDreamingFpDelayFor2001DirectDoze() {
+        assertFalse(WorkshopDirectDozePolicy.shouldZeroDreamingFpDelay(
                 500, true, true, true, true,
                 WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_NORMAL,
                 false, false, true, false));
@@ -553,18 +553,6 @@ public class WorkshopDirectDozePolicyTest {
                 500, true, true, true, true,
                 WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_OFF_AFTER_DREAMING,
                 false, false, true, false));
-        assertFalse(WorkshopDirectDozePolicy.shouldZeroDreamingFpDelay(
-                500, true, true, false, true,
-                WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_NORMAL,
-                false, false, true, false));
-        assertFalse(WorkshopDirectDozePolicy.shouldZeroDreamingFpDelay(
-                500, true, true, true, true,
-                WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_NORMAL,
-                true, false, true, false));
-        assertFalse(WorkshopDirectDozePolicy.shouldZeroDreamingFpDelay(
-                500, true, true, true, true,
-                WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_NORMAL,
-                false, true, true, false));
     }
 
     @Test

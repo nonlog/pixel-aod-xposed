@@ -62,12 +62,6 @@ final class PixelUdfpsDimmedOverlayPolicy {
         if (!aod || interactiveOrWaking) {
             return true;
         }
-        // On 2001 non-lockscreen sleep, NotificationShade covers z=3 before Display.STATE_DOZE
-        // arrives; render directly on the primary AOD carrier (z=1090519090) so the icon never
-        // appears, gets occluded by NotificationShade, and reappears on DOZE entry.
-        if (!fromInteractiveLockscreen) {
-            return false;
-        }
         return !displayInDoze;
     }
 

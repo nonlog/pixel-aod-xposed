@@ -112,12 +112,10 @@ final class WorkshopDirectDozePolicy {
             boolean maskHookInstalled, int aodProcessType,
             boolean interactive, boolean proximityBlocked,
             boolean nativeAodEligible, boolean ambientDenied) {
-        return stockDelayMillis > 0
-                && moduleEnabled && customAodEnabled
-                && panoramicChannelArmed && maskHookInstalled
-                && aodProcessType == PROCESS_TYPE_WORKSHOP_NORMAL
-                && !interactive && !proximityBlocked
-                && nativeAodEligible && !ambientDenied;
+        // Keep stock 500ms dreaming delay on 2001 desktop sleep so the FP icon appears once
+        // Display.STATE_DOZE is active instead of appearing early during STATE_ON dimming
+        // (where z=3 dimmedOverlay gets occluded by NotificationShade and z=1090519090 flashes bright).
+        return false;
     }
 
     static boolean shouldReplayForceOffFallback(boolean pending, boolean stateOnHoldActive,
