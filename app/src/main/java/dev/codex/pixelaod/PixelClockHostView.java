@@ -3587,7 +3587,7 @@ final class PixelClockHostView extends FrameLayout {
                     : Float.NaN;
             boolean hasPendingNotifications = wakeStackTransitionActive
                     && (presentation.content().kind()
-                            != PixelClockPresentationModel.AodContent.Kind.EMPTY
+                            != PixelClockPresentationModel.AodContent.Kind.NONE
                             || hasAnyNotificationRowChild(scroller, 0));
             cachedNotificationRowTopPx =
                     LockscreenNotificationClearancePolicy.resolveStableNotificationRowTopPx(
