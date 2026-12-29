@@ -3717,6 +3717,8 @@ final class PixelAodHook {
                         context, "mask-dimming-in-end")) {
                     workshopDozeBrightnessPreAppliedSessionGen = sessionGen;
                 }
+                PanoramicAodHardwareBridge.onEnterAodSession(
+                        context, null, "mask-dimming-in-end");
             });
             PixelAodLog.i("hooked OPlus AOD mask dimming-in end listener="
                     + listenerClass.getName());

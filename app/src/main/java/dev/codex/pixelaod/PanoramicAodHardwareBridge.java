@@ -408,6 +408,9 @@ final class PanoramicAodHardwareBridge {
         if (!ensureArmedIfEligible(context, null, "enter-" + reason)) {
             return;
         }
+        if (sessionActive) {
+            return;
+        }
         sessionActive = true;
         lastBridgeContext = new WeakReference<>(context);
         startAmbientLightSampling(context);

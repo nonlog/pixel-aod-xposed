@@ -1,13 +1,16 @@
 package dev.codex.pixelaod;
 
 import android.content.Context;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.AttachedSurfaceControl;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.ViewTreeObserver;
 import android.widget.ImageView;
+import android.window.SurfaceSyncGroup;
 
 import java.lang.ref.WeakReference;
 
@@ -145,6 +148,51 @@ final class PixelUdfps2001EntryBridge {
             return;
         }
         final int gen = generation;
+        ViewGroup hostContainer = attachedRootRef.get();
+        if (Build.VERSION.SDK_INT >= 34
+                && primaryIcon != null
+                && primaryIcon.isAttachedToWindow()
+                && hostContainer != null
+                && hostContainer.isAttachedToWindow()
+                && onBridgeHidden != null) {
+            try {
+                AttachedSurfaceControl primaryAsc = primaryIcon.getRootSurfaceControl();
+                if (primaryAsc != null) {
+                    SurfaceSyncGroup syncGroup = new SurfaceSyncGroup("PixelUdfps2001Handoff");
+                    boolean primaryAdded = syncGroup.add(primaryAsc, onBridgeHidden);
+                    if (primaryAdded) {
+                        Runnable finishSyncOnMain = () -> {
+                            try {
+                                AttachedSurfaceControl hostAsc =
+                                        hostContainer.getRootSurfaceControl();
+                                boolean hostAdded = false;
+                                if (hostAsc != null) {
+                                    hostAdded = syncGroup.add(hostAsc, () -> {
+                                        if (gen == generation && active) {
+                                            hideOnMain("primary-doze-handoff-sync:" + reason);
+                                        }
+                                    });
+                                }
+                                if (!hostAdded && gen == generation && active) {
+                                    hideOnMain("primary-doze-handoff:" + reason);
+                                }
+                            } finally {
+                                syncGroup.markSyncReady();
+                            }
+                        };
+                        if (Looper.myLooper() == Looper.getMainLooper()) {
+                            finishSyncOnMain.run();
+                        } else {
+                            MAIN.postAtFrontOfQueue(finishSyncOnMain);
+                        }
+                        return;
+                    }
+                    syncGroup.markSyncReady();
+                }
+            } catch (Throwable t) {
+                PixelAodLog.log("SurfaceSyncGroup 2001 handoff failed, using fallback", t);
+            }
+        }
         Runnable task = () -> {
             if (gen == generation && active) {
                 hideOnMain("primary-doze-handoff:" + reason);
