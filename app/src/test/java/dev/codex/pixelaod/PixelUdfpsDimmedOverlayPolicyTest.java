@@ -37,6 +37,8 @@ public final class PixelUdfpsDimmedOverlayPolicyTest {
                 true, true, false, true, 0.2f));
         assertTrue(PixelUdfpsDimmedOverlayPolicy.shouldPromotePrimaryAlphaOnDozeHandoff(
                 true, true, false, true, 0.15f));
+        assertTrue(PixelUdfpsDimmedOverlayPolicy.shouldPromotePrimaryAlphaOnDozeHandoff(
+                true, true, false, true, 0.45f));
         assertFalse(PixelUdfpsDimmedOverlayPolicy.shouldPromotePrimaryAlphaOnDozeHandoff(
                 true, true, false, true, 0.8f));
         assertFalse(PixelUdfpsDimmedOverlayPolicy.shouldPromotePrimaryAlphaOnDozeHandoff(
@@ -55,6 +57,8 @@ public final class PixelUdfpsDimmedOverlayPolicyTest {
     public void resolvesLatePreDozeAlphaWritesAndNeverDowngradesReleasedAlpha() {
         assertEquals(0.8f, PixelUdfpsDimmedOverlayPolicy.resolvePrimaryDozeAlpha(
                 true, false, false, 0.2f), 0.0001f);
+        assertEquals(0.8f, PixelUdfpsDimmedOverlayPolicy.resolvePrimaryDozeAlpha(
+                true, false, false, 0.45f), 0.0001f);
         assertEquals(0.8f, PixelUdfpsDimmedOverlayPolicy.resolvePrimaryDozeAlpha(
                 true, false, false, 0.8f), 0.0001f);
         assertEquals(0.0f, PixelUdfpsDimmedOverlayPolicy.resolvePrimaryDozeAlpha(

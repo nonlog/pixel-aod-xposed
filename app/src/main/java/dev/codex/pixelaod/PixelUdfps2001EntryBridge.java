@@ -71,11 +71,17 @@ final class PixelUdfps2001EntryBridge {
             if (clockHost == null) {
                 return;
             }
-            View rootView = clockHost.getRootView();
-            if (!(rootView instanceof ViewGroup)) {
+            ViewGroup hostContainer = null;
+            if (clockHost instanceof ViewGroup) {
+                hostContainer = (ViewGroup) clockHost;
+            } else if (clockHost.getParent() instanceof ViewGroup) {
+                hostContainer = (ViewGroup) clockHost.getParent();
+            } else if (clockHost.getRootView() instanceof ViewGroup) {
+                hostContainer = (ViewGroup) clockHost.getRootView();
+            }
+            if (hostContainer == null) {
                 return;
             }
-            ViewGroup root = (ViewGroup) rootView;
             removeOverlayFromRoot();
 
             PixelUdfpsDrawable drawable = new PixelUdfpsDrawable(
@@ -86,39 +92,40 @@ final class PixelUdfps2001EntryBridge {
             drawable.transitionTo(true, true, false, false);
 
             int size = Math.max(1, drawable.getIntrinsicWidth());
-            int[] rootLoc = new int[2];
+            int[] hostLoc = new int[2];
             try {
-                root.getLocationOnScreen(rootLoc);
+                hostContainer.getLocationOnScreen(hostLoc);
             } catch (Throwable ignored) {
             }
-            int left = Math.round(centerX - size / 2f) - rootLoc[0];
-            int top = Math.round(centerY - size / 2f) - rootLoc[1];
+            int left = Math.round(centerX - size / 2f) - hostLoc[0];
+            int top = Math.round(centerY - size / 2f) - hostLoc[1];
             boundLeft = left;
             boundTop = top;
             boundRight = left + size;
             boundBottom = top + size;
             drawable.setBounds(boundLeft, boundTop, boundRight, boundBottom);
-            drawable.setAlpha(0);
+            int steadyAlpha = Math.round(PixelUdfpsDimmedOverlayPolicy.AOD_OVERLAY_ALPHA * 255f);
+            drawable.setAlpha(steadyAlpha);
 
             try {
-                root.getOverlay().add(drawable);
+                hostContainer.getOverlay().add(drawable);
             } catch (Throwable t) {
                 PixelAodLog.log("failed to add Pixel UDFPS 2001 entry bridge overlay", t);
                 return;
             }
 
             overlayDrawable = drawable;
-            attachedRootRef = new WeakReference<>(root);
-            lastAppliedAlpha = 0;
+            attachedRootRef = new WeakReference<>(hostContainer);
+            lastAppliedAlpha = steadyAlpha;
             loggedFirstVisible = false;
             final int gen = ++generation;
             active = true;
-            ensurePreDrawHook(root);
-            syncAlphaWithClockHost();
+            hostContainer.invalidate(boundLeft, boundTop, boundRight, boundBottom);
             PixelAodLog.i("armed Pixel UDFPS 2001 same-frame AOD entry bridge"
                     + " center=(" + Math.round(centerX) + "," + Math.round(centerY) + ")"
                     + " bounds=[" + boundLeft + "," + boundTop + "," + boundRight + "," + boundBottom + "]"
-                    + " root=" + root.getClass().getSimpleName()
+                    + " host=" + hostContainer.getClass().getSimpleName()
+                    + " alpha=" + steadyAlpha
                     + " reason=" + reason);
 
             MAIN.postDelayed(() -> {
@@ -134,19 +141,11 @@ final class PixelUdfps2001EntryBridge {
             return;
         }
         final int gen = generation;
-        if (primaryIcon != null && primaryIcon.isAttachedToWindow()) {
-            primaryIcon.postOnAnimation(() -> MAIN.post(() -> {
-                if (gen == generation && active) {
-                    hideOnMain("primary-doze-handoff:" + reason);
-                }
-            }));
-        } else {
-            runOnMain(() -> {
-                if (gen == generation && active) {
-                    hideOnMain("primary-doze-handoff-immediate:" + reason);
-                }
-            });
-        }
+        runOnMain(() -> {
+            if (gen == generation && active) {
+                hideOnMain("primary-doze-handoff:" + reason);
+            }
+        });
     }
 
     static void hideImmediately(String reason) {

@@ -96,12 +96,13 @@ final class PixelUdfpsDimmedOverlayPolicy {
                 && primaryIconVisible
                 && Float.isFinite(primaryViewAlpha)
                 && primaryViewAlpha > 0f
-                && primaryViewAlpha <= PRE_DOZE_PRIMARY_ALPHA_CEILING;
+                && primaryViewAlpha < AOD_OVERLAY_ALPHA - 0.01f;
     }
 
     /**
-     * Promotes late pre-DOZE 0.2 brightnessAlpha writes up to steady AOD 0.8 once the hardware
-     * display is already in STATE_DOZE/DOZE_SUSPEND, preventing a post-handoff brightness dip.
+     * Promotes late pre-DOZE dimmed/clamped brightnessAlpha writes (both OPlus's 0.2 floor and
+     * our pre-DOZE 0.45 interactive clamp) up to steady AOD 0.8 once the hardware display is
+     * already in STATE_DOZE/DOZE_SUSPEND, preventing a post-handoff dim-then-bright flicker.
      */
     static float resolvePrimaryDozeAlpha(
             boolean displayInDoze,
@@ -113,7 +114,7 @@ final class PixelUdfpsDimmedOverlayPolicy {
                 && !liveTouchDown
                 && Float.isFinite(requestedAlpha)
                 && requestedAlpha > 0f
-                && requestedAlpha <= PRE_DOZE_PRIMARY_ALPHA_CEILING) {
+                && requestedAlpha < AOD_OVERLAY_ALPHA - 0.01f) {
             return AOD_OVERLAY_ALPHA;
         }
         return requestedAlpha;

@@ -58,10 +58,13 @@ final class PanoramicAodHardwareBridge {
     private static volatile boolean replayingStockPanelSync;
     private static volatile float lastAmbientLux = Float.NaN;
     private static volatile long lastAmbientLuxUptimeMs;
+    private static volatile long lastInitialDozeBrightnessUptimeMs;
     private static volatile int lastAppliedAdaptiveLevel = -1;
     private static volatile boolean lightSensorRegistered;
     private static volatile float[] cachedPanoramicNits;
     private static final long AMBIENT_LUX_FRESH_WINDOW_MILLIS = 15_000L;
+    private static final long ENTRY_LIGHT_UPDATE_SETTLE_MILLIS = 1_500L;
+    private static final int ENTRY_LIGHT_UPDATE_MIN_DELTA = 12;
 
     private static final SensorEventListener AMBIENT_LIGHT_LISTENER = new SensorEventListener() {
         @Override
@@ -305,6 +308,7 @@ final class PanoramicAodHardwareBridge {
         if (loader == null && fallbackDreamService != null) {
             loader = fallbackDreamService.getClass().getClassLoader();
         }
+        startAmbientLightSampling(context);
         int currentScreen = readCurrentScreenBrightness(context);
         float maxScreen = readNormalMaxScreenBrightness(loader, currentScreen);
         float holdFloat = WorkshopDirectDozePolicy.resolveDesktopDimmingHoldBrightnessFloat(
@@ -363,6 +367,7 @@ final class PanoramicAodHardwareBridge {
                 setDozeBrightness.invoke(aodDisplayUtil, targetNit, targetLevel);
             }
             lastAppliedAdaptiveLevel = targetLevel;
+            lastInitialDozeBrightnessUptimeMs = SystemClock.uptimeMillis();
             PixelAodLog.i("pre-applied Panoramic initial DOZE brightness"
                     + " reason=" + reason
                     + " targetLevel=" + targetLevel
@@ -420,6 +425,9 @@ final class PanoramicAodHardwareBridge {
     static void onExitAodSession(Context context, String reason) {
         stopAmbientLightSampling(context);
         lastAppliedAdaptiveLevel = -1;
+        lastAmbientLux = Float.NaN;
+        lastAmbientLuxUptimeMs = 0L;
+        lastInitialDozeBrightnessUptimeMs = 0L;
         if (!sessionActive) {
             return;
         }
@@ -772,7 +780,7 @@ final class PanoramicAodHardwareBridge {
                 return;
             }
             if (sm.registerListener(AMBIENT_LIGHT_LISTENER, light,
-                    SensorManager.SENSOR_DELAY_NORMAL)) {
+                    SensorManager.SENSOR_DELAY_UI)) {
                 lightSensorRegistered = true;
             }
         } catch (Throwable ignored) {
@@ -896,6 +904,15 @@ final class PanoramicAodHardwareBridge {
                 levelOfDark, levelOfLight, false, lux, luxBacklight, currentScreen, maxScreen);
         if (!WorkshopDirectDozePolicy.shouldApplyAdaptiveDozeBrightnessUpdate(
                 lastAppliedAdaptiveLevel, targetLevel)) {
+            return;
+        }
+        long sinceInitialMs = SystemClock.uptimeMillis() - lastInitialDozeBrightnessUptimeMs;
+        if ("light-sensor".equals(reason)
+                && lastInitialDozeBrightnessUptimeMs > 0L
+                && sinceInitialMs >= 0L
+                && sinceInitialMs < ENTRY_LIGHT_UPDATE_SETTLE_MILLIS
+                && lastAppliedAdaptiveLevel > 0
+                && Math.abs(targetLevel - lastAppliedAdaptiveLevel) < ENTRY_LIGHT_UPDATE_MIN_DELTA) {
             return;
         }
         float targetFloat = targetLevel / 255.0f;
