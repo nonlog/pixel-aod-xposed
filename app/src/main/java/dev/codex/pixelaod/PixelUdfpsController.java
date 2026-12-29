@@ -203,8 +203,18 @@ final class PixelUdfpsController {
         return WAKING_FROM_DOZE.get();
     }
 
+    static Boolean readLiveVendorFpTouchDown() {
+        Object uiMech = lastUiMech.get();
+        if (uiMech == null) {
+            return null;
+        }
+        Object value = readObjectField(uiMech, "isTouchDownNow");
+        return value instanceof Boolean ? (Boolean) value : null;
+    }
+
     static void onDeviceGoingToSleep(String source) {
         WAKING_FROM_DOZE.set(false);
+        PixelAodHook.clearWorkshopFpTouchDown(source);
     }
 
     static void onDeviceWakingUp(String source) {
@@ -799,6 +809,8 @@ final class PixelUdfpsController {
                             Object uiMech = PixelUdfpsStateMachine.resolveAuthenticationUiMech(
                                     className, callbackOuter, lastUiMech.get());
                             showSuccess(uiMech, "onBiometricAuthenticated");
+                            PixelAodHook.clearWorkshopFpTouchDown(
+                                    "PixelUdfps#onBiometricAuthenticated");
                         }
                     });
                     count++;
@@ -813,6 +825,13 @@ final class PixelUdfpsController {
                             Object uiMech = PixelUdfpsStateMachine.resolveAuthenticationUiMech(
                                     className, callbackOuter, lastUiMech.get());
                             stopPress(uiMech, target.getName());
+                            Boolean liveTouch = readLiveVendorFpTouchDown();
+                            if (Boolean.FALSE.equals(liveTouch)
+                                    || ("onBiometricError".equals(target.getName())
+                                    && liveTouch == null)) {
+                                PixelAodHook.clearWorkshopFpTouchDown(
+                                        "PixelUdfps#" + target.getName());
+                            }
                             PixelAodHook.onAodBiometricAuthFailed(target.getName());
                             Context failCtx = contextFrom(null, uiMech);
                             if (failCtx != null && !PixelAodRuntimeState.isDeviceInteractive(failCtx)) {

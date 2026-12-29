@@ -326,6 +326,7 @@ final class PixelAodHook {
             new WeakReference<>(null);
     private static final Object AOD_BIOMETRIC_TOUCH_LOCK = new Object();
     private static volatile boolean workshopFpTouchDown;
+    private static volatile long workshopFpTouchDownUptimeMs;
     private static volatile boolean aodBiometricTouchWakeActive;
     private static volatile long aodBiometricTouchReleasedUptimeMs;
     private static volatile int aodBiometricTouchGeneration;
@@ -3363,7 +3364,7 @@ final class PixelAodHook {
         replayingWorkshopHoldRelease = false;
         workshopDozeBrightnessPreAppliedSessionGen = 0;
         if (!wakingToInteractive) {
-            workshopFpTouchDown = false;
+            clearWorkshopFpTouchDown(reason);
         }
         pendingWorkshopFpDozeAlpha = Float.NaN;
         if (wakingToInteractive) {
@@ -3454,7 +3455,55 @@ final class PixelAodHook {
     }
 
     static boolean isWorkshopFpTouchDown() {
-        return workshopFpTouchDown;
+        boolean latched;
+        long latchedAt;
+        synchronized (AOD_BIOMETRIC_TOUCH_LOCK) {
+            latched = workshopFpTouchDown;
+            latchedAt = workshopFpTouchDownUptimeMs;
+        }
+        if (!latched) {
+            return false;
+        }
+        Boolean liveVendor = PixelUdfpsController.readLiveVendorFpTouchDown();
+        long now = SystemClock.uptimeMillis();
+        if (WorkshopDirectDozePolicy.isWorkshopFpTouchEffectivelyDown(
+                true, latchedAt, liveVendor, now)) {
+            return true;
+        }
+        boolean cleared = false;
+        boolean wakeGuardActive = false;
+        synchronized (AOD_BIOMETRIC_TOUCH_LOCK) {
+            if (workshopFpTouchDown && workshopFpTouchDownUptimeMs == latchedAt) {
+                workshopFpTouchDown = false;
+                workshopFpTouchDownUptimeMs = 0L;
+                cleared = true;
+                wakeGuardActive = aodBiometricTouchWakeActive;
+            }
+        }
+        if (cleared) {
+            long elapsed = (latchedAt > 0L && now >= latchedAt) ? (now - latchedAt) : -1L;
+            PixelAodLog.i("auto-cleared stale workshop FP touch state"
+                    + " elapsedMs=" + elapsed
+                    + " liveVendorTouch=" + liveVendor);
+            if (wakeGuardActive) {
+                noteAodBiometricTouchActivity(false, "stale-fp-touch-reconciled");
+            }
+        }
+        return false;
+    }
+
+    static void clearWorkshopFpTouchDown(String reason) {
+        boolean cleared;
+        synchronized (AOD_BIOMETRIC_TOUCH_LOCK) {
+            cleared = workshopFpTouchDown || workshopFpTouchDownUptimeMs > 0L;
+            if (cleared) {
+                workshopFpTouchDown = false;
+                workshopFpTouchDownUptimeMs = 0L;
+            }
+        }
+        if (cleared) {
+            PixelAodLog.i("cleared workshop FP touch state reason=" + reason);
+        }
     }
 
     static boolean isBiometricAuthUiActive() {
@@ -3462,6 +3511,7 @@ final class PixelAodHook {
     }
 
     static boolean isAodBiometricTouchSuppressingWake() {
+        boolean fpTouchDown = isWorkshopFpTouchDown();
         boolean active;
         long releasedAt;
         synchronized (AOD_BIOMETRIC_TOUCH_LOCK) {
@@ -3470,7 +3520,7 @@ final class PixelAodHook {
         }
         return WorkshopDirectDozePolicy.isAodBiometricTouchWakeGuarded(
                 active,
-                workshopFpTouchDown,
+                fpTouchDown,
                 isBiometricAuthUiActive(),
                 releasedAt,
                 SystemClock.uptimeMillis());
@@ -3500,12 +3550,13 @@ final class PixelAodHook {
             }
             return;
         }
+        boolean fpTouchDownNow = isWorkshopFpTouchDown();
         final int gen;
         synchronized (AOD_BIOMETRIC_TOUCH_LOCK) {
             if (!aodBiometricTouchWakeActive) {
                 return;
             }
-            if (workshopFpTouchDown || isBiometricAuthUiActive()) {
+            if (fpTouchDownNow || isBiometricAuthUiActive()) {
                 return;
             }
             if (aodBiometricTouchReleasedUptimeMs > 0L) {
@@ -3518,11 +3569,12 @@ final class PixelAodHook {
                 + WorkshopDirectDozePolicy.AOD_BIOMETRIC_TOUCH_SETTLE_MILLIS
                 + "ms) reason=" + reason);
         MAIN.postDelayed(() -> {
+            boolean stillTouchDown = isWorkshopFpTouchDown();
             synchronized (AOD_BIOMETRIC_TOUCH_LOCK) {
                 if (gen != aodBiometricTouchGeneration || !aodBiometricTouchWakeActive) {
                     return;
                 }
-                if (workshopFpTouchDown || isBiometricAuthUiActive()) {
+                if (stillTouchDown || isBiometricAuthUiActive()) {
                     return;
                 }
                 aodBiometricTouchWakeActive = false;
@@ -3546,17 +3598,30 @@ final class PixelAodHook {
     }
 
     static void clearAodBiometricTouchWakeGuard(String reason) {
-        boolean cleared;
+        clearAodBiometricTouchWakeGuard(reason, true);
+    }
+
+    static void clearAodBiometricTouchWakeGuard(String reason, boolean clearFpTouch) {
+        boolean clearedGuard;
+        boolean clearedTouch = false;
         synchronized (AOD_BIOMETRIC_TOUCH_LOCK) {
-            cleared = aodBiometricTouchWakeActive || aodBiometricTouchReleasedUptimeMs > 0L;
-            if (cleared) {
+            clearedGuard = aodBiometricTouchWakeActive || aodBiometricTouchReleasedUptimeMs > 0L;
+            if (clearedGuard) {
                 aodBiometricTouchWakeActive = false;
                 aodBiometricTouchReleasedUptimeMs = 0L;
                 aodBiometricTouchGeneration++;
             }
+            if (clearFpTouch && (workshopFpTouchDown || workshopFpTouchDownUptimeMs > 0L)) {
+                workshopFpTouchDown = false;
+                workshopFpTouchDownUptimeMs = 0L;
+                clearedTouch = true;
+            }
         }
-        if (cleared) {
-            PixelAodLog.i("cleared AOD biometric touch wake guard reason=" + reason);
+        if (clearedGuard || clearedTouch) {
+            PixelAodLog.i("cleared AOD biometric touch wake guard"
+                    + " guard=" + clearedGuard
+                    + " fpTouch=" + clearedTouch
+                    + " reason=" + reason);
         }
     }
 
@@ -3597,7 +3662,10 @@ final class PixelAodHook {
     }
 
     static void onWorkshopFpTouchChanged(boolean fingerDown, String reason) {
-        workshopFpTouchDown = fingerDown;
+        synchronized (AOD_BIOMETRIC_TOUCH_LOCK) {
+            workshopFpTouchDown = fingerDown;
+            workshopFpTouchDownUptimeMs = fingerDown ? SystemClock.uptimeMillis() : 0L;
+        }
         noteAodBiometricTouchActivity(fingerDown, reason);
         if (fingerDown) {
             PixelUdfps2001EntryBridge.hideImmediately("fp-touch:" + reason);
@@ -3656,7 +3724,7 @@ final class PixelAodHook {
                 }
             }
             float target = PixelUdfpsDimmedOverlayPolicy.resolveClampedReleaseAlpha(
-                    pending, currentAlpha, inDoze, workshopFpTouchDown);
+                    pending, currentAlpha, inDoze, isWorkshopFpTouchDown());
             if (Float.isNaN(target)) {
                 PixelAodLog.log("skipped stale pre-DOZE FP brightnessAlpha clamp release"
                         + " pending=" + pending
@@ -4596,7 +4664,9 @@ final class PixelAodHook {
                     lastOplusDeviceDisplayState = state;
                     if (WorkshopDirectDozePolicy.isLowPowerDozeState(state)) {
                         clearAodBiometricTouchWakeGuard(
-                                "AODDisplayUtil#onScreenStateChanged(" + state + ")");
+                                "AODDisplayUtil#onScreenStateChanged(" + state + ")",
+                                !Boolean.TRUE.equals(
+                                        PixelUdfpsController.readLiveVendorFpTouchDown()));
                         LockscreenStackAodTransitionController.onSteadyDozeReached(
                                 resolveLockscreenNotificationStack(),
                                 "AODDisplayUtil#onScreenStateChanged(" + state + ")");
@@ -4704,7 +4774,7 @@ final class PixelAodHook {
                     long wakeTs = lastWakeFromDozeUptimeMs;
                     long elapsedWake = wakeTs > 0L ? (SystemClock.uptimeMillis() - wakeTs) : -1L;
                     if (WorkshopDirectDozePolicy.shouldClampStaleWakeFpAlpha(
-                            wakingFromDoze, elapsedWake, workshopFpTouchDown,
+                            wakingFromDoze, elapsedWake, isWorkshopFpTouchDown(),
                             requestedAlpha, lastInteractiveFpBrightnessAlpha)) {
                         float clamped = WorkshopDirectDozePolicy.clampPreDozeFpBrightnessAlpha(
                                 requestedAlpha, lastInteractiveFpBrightnessAlpha);
@@ -4747,7 +4817,7 @@ final class PixelAodHook {
                     pendingWorkshopFpDozeAlpha = Float.NaN;
                     if (moduleEnabled && customAodEnabled && isWorkshopMaskSuppressedInSession()) {
                         float promoted = PixelUdfpsDimmedOverlayPolicy.resolvePrimaryDozeAlpha(
-                                true, false, workshopFpTouchDown, requestedAlpha);
+                                true, false, isWorkshopFpTouchDown(), requestedAlpha);
                         if (promoted > requestedAlpha) {
                             param.args[0] = promoted;
                             PixelAodLog.i("promoted late pre-DOZE FP brightnessAlpha in DOZE"
@@ -4762,7 +4832,7 @@ final class PixelAodHook {
                         moduleEnabled, customAodEnabled,
                         PanoramicAodHardwareBridge.isHardwareChannelArmed(),
                         isWorkshopMaskSuppressedInSession(),
-                        deviceDisplayState, false, workshopFpTouchDown)) {
+                        deviceDisplayState, false, isWorkshopFpTouchDown())) {
                     pendingWorkshopFpDozeAlpha = Float.NaN;
                     return;
                 }
@@ -5785,6 +5855,9 @@ final class PixelAodHook {
                         PixelAodClockView.observeNativeKeyguardGoingAway(goingAway, source);
                 LockscreenStackAodTransitionController.onKeyguardGoingAway(
                         resolveLockscreenNotificationStack(), goingAway, source);
+                if (goingAway) {
+                    clearAodBiometricTouchWakeGuard(source);
+                }
                 if (goingAway && handoff.active) {
                     PixelAodLog.i("native direct-to-Gone authoritative signal"
                             + " source=" + source
@@ -5857,6 +5930,7 @@ final class PixelAodHook {
             if ("onStartedGoingToSleep".equals(name)) {
                 ModernHookBridge.hookBefore(method, param -> {
                     lastWakeFromDozeUptimeMs = -1L;
+                    clearAodBiometricTouchWakeGuard("KeyguardService#onStartedGoingToSleep");
                     PixelUdfpsController.onDeviceGoingToSleep(
                             "KeyguardService#onStartedGoingToSleep");
                     latchPreKeyguardSleepOrigin(param.thisObject, binderClass);
@@ -5866,7 +5940,7 @@ final class PixelAodHook {
                 ModernHookBridge.hookBefore(method, param -> {
                     PixelUdfps2001EntryBridge.hideImmediately("KeyguardService#onStartedWakingUp");
                     lastWakeFromDozeUptimeMs = SystemClock.uptimeMillis();
-                    if (workshopFpTouchDown || isBiometricAuthUiActive()) {
+                    if (isWorkshopFpTouchDown() || isBiometricAuthUiActive()) {
                         noteAodBiometricTouchActivity(true, "KeyguardService#onStartedWakingUp");
                     } else if (isAodBiometricTouchSuppressingWake()) {
                         // Preserve the remaining post-release settle window instead of resetting

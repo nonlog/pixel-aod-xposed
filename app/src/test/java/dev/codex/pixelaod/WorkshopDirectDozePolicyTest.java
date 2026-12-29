@@ -629,4 +629,27 @@ public class WorkshopDirectDozePolicyTest {
         assertFalse(WorkshopDirectDozePolicy.isAodBiometricTouchWakeGuarded(
                 true, false, false, 1000L, 1900L));
     }
+
+    @Test
+    public void reconcilesStaleWorkshopFpTouchAgainstVendorStateAndSafetyTimeout() {
+        assertFalse(WorkshopDirectDozePolicy.isWorkshopFpTouchEffectivelyDown(
+                false, 1000L, Boolean.TRUE, 1050L));
+        // Fresh FP press stays guarded during brief vendor-state propagation grace window.
+        assertTrue(WorkshopDirectDozePolicy.isWorkshopFpTouchEffectivelyDown(
+                true, 1000L, Boolean.FALSE, 1000L));
+        assertTrue(WorkshopDirectDozePolicy.isWorkshopFpTouchEffectivelyDown(
+                true, 1000L, Boolean.FALSE, 1149L));
+        // Once past grace window, vendor isTouchDownNow=false clears dropped onFpTouch(false).
+        assertFalse(WorkshopDirectDozePolicy.isWorkshopFpTouchEffectivelyDown(
+                true, 1000L, Boolean.FALSE, 1150L));
+        // Genuine held press remains active until max safety cap.
+        assertTrue(WorkshopDirectDozePolicy.isWorkshopFpTouchEffectivelyDown(
+                true, 1000L, Boolean.TRUE, 2500L));
+        assertTrue(WorkshopDirectDozePolicy.isWorkshopFpTouchEffectivelyDown(
+                true, 1000L, null, 4999L));
+        assertFalse(WorkshopDirectDozePolicy.isWorkshopFpTouchEffectivelyDown(
+                true, 1000L, Boolean.TRUE, 5000L));
+        assertFalse(WorkshopDirectDozePolicy.isWorkshopFpTouchEffectivelyDown(
+                true, 1000L, null, 5000L));
+    }
 }

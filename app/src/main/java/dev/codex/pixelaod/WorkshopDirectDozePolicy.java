@@ -495,6 +495,30 @@ final class WorkshopDirectDozePolicy {
         return Math.abs(nextLevel - previousLevel) >= PANORAMIC_ADAPTIVE_BRIGHTNESS_MIN_DELTA;
     }
 
+    static final long MAX_FP_TOUCH_DOWN_GUARD_MILLIS = 4_000L;
+    static final long FP_TOUCH_VENDOR_RECONCILE_GRACE_MILLIS = 150L;
+
+    static boolean isWorkshopFpTouchEffectivelyDown(
+            boolean latchedTouchDown,
+            long latchedAtUptimeMs,
+            Boolean liveVendorTouchDown,
+            long nowUptimeMs) {
+        if (!latchedTouchDown) {
+            return false;
+        }
+        long elapsed = (latchedAtUptimeMs > 0L && nowUptimeMs >= latchedAtUptimeMs)
+                ? (nowUptimeMs - latchedAtUptimeMs)
+                : 0L;
+        if (Boolean.FALSE.equals(liveVendorTouchDown)
+                && elapsed >= FP_TOUCH_VENDOR_RECONCILE_GRACE_MILLIS) {
+            return false;
+        }
+        if (latchedAtUptimeMs > 0L && elapsed >= MAX_FP_TOUCH_DOWN_GUARD_MILLIS) {
+            return false;
+        }
+        return true;
+    }
+
     static boolean isAodBiometricTouchWakeGuarded(
             boolean aodTouchWakeActive,
             boolean fpTouchDown,
