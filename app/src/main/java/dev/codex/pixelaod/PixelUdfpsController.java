@@ -1081,7 +1081,10 @@ final class PixelUdfpsController {
         if (entryBridgeOwned) {
             hideDimmedIconOverlay(icon);
         }
-        drawable.setSuppressedByDimmedOverlay(useDimmedOverlay);
+        boolean handOffFromEntryBridge = !useDimmedOverlay
+                && primaryVisible && displayInDoze && aod && !interactiveOrWaking
+                && PixelUdfps2001EntryBridge.isActive();
+        drawable.setSuppressedByDimmedOverlay(useDimmedOverlay || handOffFromEntryBridge);
         drawable.setPressed(PixelUdfpsPressedVisualPolicy.primaryDrawablePressed(
                 liveTouchDown, hdrEnabled));
         if (icon.getDrawable() != drawable) {
@@ -1094,8 +1097,11 @@ final class PixelUdfpsController {
             } else {
                 hideDimmedIconOverlay(icon);
             }
-            if (primaryVisible && displayInDoze && aod && !interactiveOrWaking) {
-                PixelUdfps2001EntryBridge.handOffToPrimaryIcon(icon, source);
+            if (handOffFromEntryBridge) {
+                PixelUdfps2001EntryBridge.handOffToPrimaryIcon(icon, source, () -> {
+                    drawable.setSuppressedByDimmedOverlay(false);
+                    icon.invalidate();
+                });
             }
         }
         ImageView pressedIcon = findPressedIcon(uiMech);

@@ -136,16 +136,33 @@ final class PixelUdfps2001EntryBridge {
         });
     }
 
-    static void handOffToPrimaryIcon(ImageView primaryIcon, String reason) {
+    static void handOffToPrimaryIcon(ImageView primaryIcon, String reason,
+            Runnable onBridgeHidden) {
         if (!active) {
+            if (onBridgeHidden != null) {
+                onBridgeHidden.run();
+            }
             return;
         }
         final int gen = generation;
-        runOnMain(() -> {
+        Runnable task = () -> {
             if (gen == generation && active) {
                 hideOnMain("primary-doze-handoff:" + reason);
             }
-        });
+            if (onBridgeHidden != null) {
+                Handler iconHandler = primaryIcon != null ? primaryIcon.getHandler() : null;
+                if (iconHandler != null) {
+                    iconHandler.postAtFrontOfQueue(onBridgeHidden);
+                } else {
+                    onBridgeHidden.run();
+                }
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run();
+        } else {
+            MAIN.postAtFrontOfQueue(task);
+        }
     }
 
     static void hideImmediately(String reason) {

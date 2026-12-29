@@ -437,6 +437,11 @@ final class WorkshopDirectDozePolicy {
         if (!Float.isNaN(ambientLux) && !Float.isInfinite(ambientLux)
                 && ambientLux >= 0.0f && luxBacklightLevel > 0) {
             int target = clampBrightness255(luxBacklightLevel);
+            int lightFloor = clampBrightness255(
+                    levelOfLight > 0 ? levelOfLight : DEFAULT_WORKSHOP_LIGHT_LEVEL);
+            if (!isDarkEnv && ambientLux >= 100.0f && target < lightFloor) {
+                target = lightFloor;
+            }
             if (currentAs255 > 0 && target > currentAs255) {
                 target = currentAs255;
             }
