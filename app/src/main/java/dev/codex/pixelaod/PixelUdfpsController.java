@@ -336,8 +336,12 @@ final class PixelUdfpsController {
                     if (icon.getDrawable() != drawable) {
                         setPrimaryImageDrawableUnchecked(icon, drawable);
                     }
-                    showDimmedIconOverlay(icon, ctx, aod && !interactiveOrWaking,
-                            isDark(ctx), false, false);
+                    boolean entryBridgeOwned = PixelUdfps2001EntryBridge.isActive()
+                            && aod && !displayInDoze && !interactiveOrWaking && !liveTouchDown;
+                    if (!entryBridgeOwned) {
+                        showDimmedIconOverlay(icon, ctx, aod && !interactiveOrWaking,
+                                isDark(ctx), false, false);
+                    }
                 });
                 ModernHookBridge.hookAfter(target, param -> {
                     if (!(param.thisObject instanceof ImageView)) {
@@ -1066,12 +1070,17 @@ final class PixelUdfpsController {
                 IN_PRIMARY_ALPHA_PROMOTION.remove();
             }
         }
-        boolean overlayShown = wantDimmedOverlay
+        boolean entryBridgeOwned = PixelUdfps2001EntryBridge.isActive()
+                && aod && !displayInDoze && !interactiveOrWaking && !liveTouchDown;
+        boolean overlayShown = !entryBridgeOwned && wantDimmedOverlay
                 && showDimmedIconOverlay(icon, resolved, aod && !interactiveOrWaking,
                         dark, animate, force);
-        boolean useDimmedOverlay = overlayShown
+        boolean useDimmedOverlay = entryBridgeOwned || overlayShown
                 || PixelUdfpsDimmedOverlayPolicy.shouldSuppressPrimaryDrawable(
                         hasDimLayer, wantDimmedOverlay, liveTouchDown);
+        if (entryBridgeOwned) {
+            hideDimmedIconOverlay(icon);
+        }
         drawable.setSuppressedByDimmedOverlay(useDimmedOverlay);
         drawable.setPressed(PixelUdfpsPressedVisualPolicy.primaryDrawablePressed(
                 liveTouchDown, hdrEnabled));
