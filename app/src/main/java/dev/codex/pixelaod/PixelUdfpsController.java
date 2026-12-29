@@ -610,6 +610,17 @@ final class PixelUdfpsController {
         }
     }
 
+    static void refreshVisualStateAfter2001BridgeExit(String reason) {
+        Object uiMech = lastUiMech.get();
+        if (uiMech == null) {
+            return;
+        }
+        Context ctx = contextFrom(null, uiMech);
+        if (ctx != null && isReplacementEnabled(ctx)) {
+            requestVisualState(ctx, uiMech, "PixelUdfps2001EntryBridge#" + reason, false, false);
+        }
+    }
+
     static Object lastUiMech() {
         return lastUiMech.get();
     }
@@ -1083,7 +1094,8 @@ final class PixelUdfpsController {
         }
         boolean handOffFromEntryBridge = !useDimmedOverlay
                 && primaryVisible && displayInDoze && aod && !interactiveOrWaking
-                && PixelUdfps2001EntryBridge.isActive();
+                && PixelUdfps2001EntryBridge.isActive()
+                && !PixelUdfps2001EntryBridge.isHandoffInProgress();
         drawable.setSuppressedByDimmedOverlay(useDimmedOverlay);
         if (handOffFromEntryBridge) {
             drawable.setSuppressedByDimmedOverlay(true);

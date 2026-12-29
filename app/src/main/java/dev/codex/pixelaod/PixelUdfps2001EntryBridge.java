@@ -7,8 +7,6 @@ import android.os.Looper;
 import android.view.AttachedSurfaceControl;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.ViewParent;
-import android.view.ViewTreeObserver;
 import android.widget.ImageView;
 import android.window.SurfaceSyncGroup;
 
@@ -17,40 +15,37 @@ import java.lang.ref.WeakReference;
 /**
  * Pixel-native same-frame AOD fingerprint fade-in bridge for 2001 (unlocked desktop -> AOD) sleep.
  *
- * <p>Attaches an identical vector {@link PixelUdfpsDrawable} (white dashed AOD outline) directly
- * to the {@code NotificationShade} root's {@link android.view.ViewGroupOverlay}, which Android
- * always draws strictly after all children and scrims in {@code View#draw}. On every PreDraw
- * frame it mirrors {@link PixelClockHostView}'s effective alpha (scaled by
- * {@link PixelUdfpsDimmedOverlayPolicy#AOD_OVERLAY_ALPHA}) so the clock and fingerprint icon fade
- * in together on the exact same frames as native Pixel AOD, then hands off seamlessly once
- * {@code OnScreenFingerprintIcon} commits its first {@code Display.STATE_DOZE} frame.</p>
+ * <p>Attaches an identical vector {@link PixelUdfpsDrawable} (white dashed AOD outline) to
+ * {@link PixelClockHostView}'s {@link android.view.ViewGroupOverlay} (below {@code AodMaskView})
+ * at steady AOD alpha ({@link PixelUdfpsDimmedOverlayPolicy#AOD_OVERLAY_ALPHA}) so the clock and
+ * fingerprint icon fade in together under the exact same mask curve, then hands off atomically
+ * via {@link SurfaceSyncGroup} once {@code OnScreenFingerprintIcon} commits its first
+ * {@code Display.STATE_DOZE} frame.</p>
  */
 final class PixelUdfps2001EntryBridge {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final long SAFETY_AUTO_HIDE_MILLIS = 1_800L;
+    private static final Object HANDOFF_LOCK = new Object();
 
-    private static int generation;
+    private static volatile int generation;
     private static volatile boolean active;
+    private static volatile boolean handoffInProgress;
     private static PixelUdfpsDrawable overlayDrawable;
-    private static int lastAppliedAlpha = -1;
     private static int boundLeft;
     private static int boundTop;
     private static int boundRight;
     private static int boundBottom;
-    private static boolean loggedFirstVisible;
     private static WeakReference<ViewGroup> attachedRootRef = new WeakReference<>(null);
-    private static WeakReference<ViewTreeObserver> attachedVtoRef = new WeakReference<>(null);
-
-    private static final ViewTreeObserver.OnPreDrawListener PRE_DRAW_LISTENER = () -> {
-        syncAlphaWithClockHost();
-        return true;
-    };
 
     private PixelUdfps2001EntryBridge() {
     }
 
     static boolean isActive() {
         return active;
+    }
+
+    static boolean isHandoffInProgress() {
+        return handoffInProgress;
     }
 
     static void armForNonLockscreenAodEntry(
@@ -119,10 +114,12 @@ final class PixelUdfps2001EntryBridge {
 
             overlayDrawable = drawable;
             attachedRootRef = new WeakReference<>(hostContainer);
-            lastAppliedAlpha = steadyAlpha;
-            loggedFirstVisible = false;
-            final int gen = ++generation;
-            active = true;
+            final int gen;
+            synchronized (HANDOFF_LOCK) {
+                gen = ++generation;
+                handoffInProgress = false;
+                active = true;
+            }
             hostContainer.invalidate(boundLeft, boundTop, boundRight, boundBottom);
             PixelAodLog.i("armed Pixel UDFPS 2001 same-frame AOD entry bridge"
                     + " center=(" + Math.round(centerX) + "," + Math.round(centerY) + ")"
@@ -134,6 +131,7 @@ final class PixelUdfps2001EntryBridge {
             MAIN.postDelayed(() -> {
                 if (gen == generation && active) {
                     hideOnMain("safety-timeout");
+                    PixelUdfpsController.refreshVisualStateAfter2001BridgeExit("safety-timeout");
                 }
             }, SAFETY_AUTO_HIDE_MILLIS);
         });
@@ -141,19 +139,25 @@ final class PixelUdfps2001EntryBridge {
 
     static void handOffToPrimaryIcon(ImageView primaryIcon, String reason,
             Runnable onBridgeHidden) {
-        if (!active) {
-            if (onBridgeHidden != null) {
-                onBridgeHidden.run();
+        final int gen;
+        synchronized (HANDOFF_LOCK) {
+            if (!active) {
+                if (onBridgeHidden != null) {
+                    onBridgeHidden.run();
+                }
+                return;
             }
-            return;
+            if (handoffInProgress) {
+                return;
+            }
+            handoffInProgress = true;
+            gen = generation;
         }
-        final int gen = generation;
         ViewGroup hostContainer = attachedRootRef.get();
         if (Build.VERSION.SDK_INT >= 34
                 && primaryIcon != null
                 && primaryIcon.isAttachedToWindow()
                 && hostContainer != null
-                && hostContainer.isAttachedToWindow()
                 && onBridgeHidden != null) {
             try {
                 AttachedSurfaceControl primaryAsc = primaryIcon.getRootSurfaceControl();
@@ -163,8 +167,9 @@ final class PixelUdfps2001EntryBridge {
                     if (primaryAdded) {
                         Runnable finishSyncOnMain = () -> {
                             try {
-                                AttachedSurfaceControl hostAsc =
-                                        hostContainer.getRootSurfaceControl();
+                                AttachedSurfaceControl hostAsc = hostContainer.isAttachedToWindow()
+                                        ? hostContainer.getRootSurfaceControl()
+                                        : null;
                                 boolean hostAdded = false;
                                 if (hostAsc != null) {
                                     hostAdded = syncGroup.add(hostAsc, () -> {
@@ -221,12 +226,15 @@ final class PixelUdfps2001EntryBridge {
     }
 
     private static void hideOnMain(String reason) {
-        if (!active) {
-            return;
+        synchronized (HANDOFF_LOCK) {
+            if (!active) {
+                handoffInProgress = false;
+                return;
+            }
+            active = false;
+            handoffInProgress = false;
+            generation++;
         }
-        active = false;
-        generation++;
-        detachPreDrawHook();
         removeOverlayFromRoot();
         PixelAodLog.i("hid Pixel UDFPS 2001 same-frame AOD entry bridge reason=" + reason);
     }
@@ -235,82 +243,10 @@ final class PixelUdfps2001EntryBridge {
         ViewGroup root = attachedRootRef.get();
         PixelUdfpsDrawable drawable = overlayDrawable;
         overlayDrawable = null;
-        lastAppliedAlpha = -1;
         if (root != null && drawable != null) {
             try {
                 root.getOverlay().remove(drawable);
                 root.invalidate(boundLeft, boundTop, boundRight, boundBottom);
-            } catch (Throwable ignored) {
-            }
-        }
-    }
-
-    private static void syncAlphaWithClockHost() {
-        if (!active) {
-            return;
-        }
-        PixelUdfpsDrawable drawable = overlayDrawable;
-        ViewGroup root = attachedRootRef.get();
-        if (drawable == null || root == null) {
-            return;
-        }
-        View clockHost = PixelClockPluginHostController.findActivePrimaryHostView();
-        float effectiveClockAlpha = computeEffectiveRelativeAlpha(clockHost, root);
-        int targetAlpha = Math.max(0, Math.min(255, Math.round(
-                effectiveClockAlpha * PixelUdfpsDimmedOverlayPolicy.AOD_OVERLAY_ALPHA * 255f)));
-        if (targetAlpha != lastAppliedAlpha) {
-            lastAppliedAlpha = targetAlpha;
-            drawable.setAlpha(targetAlpha);
-            root.invalidate(boundLeft, boundTop, boundRight, boundBottom);
-            if (!loggedFirstVisible && targetAlpha > 0) {
-                loggedFirstVisible = true;
-                PixelAodLog.i("Pixel UDFPS 2001 bridge first visible alpha=" + targetAlpha
-                        + " effectiveClockAlpha=" + effectiveClockAlpha);
-            }
-        }
-    }
-
-    private static float computeEffectiveRelativeAlpha(View view, ViewGroup stopAtRoot) {
-        if (view == null || !view.isShown()) {
-            return 0f;
-        }
-        float alpha = 1f;
-        View current = view;
-        while (current != null && current != stopAtRoot) {
-            if (current.getVisibility() != View.VISIBLE) {
-                return 0f;
-            }
-            float a = current.getAlpha();
-            if (!Float.isFinite(a) || a <= 0f) {
-                return 0f;
-            }
-            alpha *= Math.min(1f, a);
-            ViewParent parent = current.getParent();
-            current = parent instanceof View ? (View) parent : null;
-        }
-        return Math.max(0f, Math.min(1f, alpha));
-    }
-
-    private static void ensurePreDrawHook(ViewGroup root) {
-        ViewTreeObserver vto = root.getViewTreeObserver();
-        if (vto == null || !vto.isAlive()) {
-            return;
-        }
-        ViewTreeObserver prev = attachedVtoRef.get();
-        if (prev == vto) {
-            return;
-        }
-        detachPreDrawHook();
-        vto.addOnPreDrawListener(PRE_DRAW_LISTENER);
-        attachedVtoRef = new WeakReference<>(vto);
-    }
-
-    private static void detachPreDrawHook() {
-        ViewTreeObserver prev = attachedVtoRef.get();
-        attachedVtoRef = new WeakReference<>(null);
-        if (prev != null && prev.isAlive()) {
-            try {
-                prev.removeOnPreDrawListener(PRE_DRAW_LISTENER);
             } catch (Throwable ignored) {
             }
         }

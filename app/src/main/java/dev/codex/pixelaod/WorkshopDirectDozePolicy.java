@@ -432,6 +432,20 @@ final class WorkshopDirectDozePolicy {
             int luxBacklightLevel,
             int currentScreenBrightness,
             float maxScreenBrightness) {
+        return resolveAdaptivePanoramicDozeBrightnessLevel(
+                levelOfDark, levelOfLight, isDarkEnv, ambientLux, luxBacklightLevel,
+                currentScreenBrightness, maxScreenBrightness, true);
+    }
+
+    static int resolveAdaptivePanoramicDozeBrightnessLevel(
+            int levelOfDark,
+            int levelOfLight,
+            boolean isDarkEnv,
+            float ambientLux,
+            int luxBacklightLevel,
+            int currentScreenBrightness,
+            float maxScreenBrightness,
+            boolean capByCurrentScreen) {
         int currentAs255 = normalizeScreenBrightnessTo255(
                 currentScreenBrightness, maxScreenBrightness);
         if (!Float.isNaN(ambientLux) && !Float.isInfinite(ambientLux)
@@ -442,7 +456,7 @@ final class WorkshopDirectDozePolicy {
             if (!isDarkEnv && ambientLux >= 100.0f && target < lightFloor) {
                 target = lightFloor;
             }
-            if (currentAs255 > 0 && target > currentAs255) {
+            if (capByCurrentScreen && currentAs255 > 0 && target > currentAs255) {
                 target = currentAs255;
             }
             return clampBrightness255(target);

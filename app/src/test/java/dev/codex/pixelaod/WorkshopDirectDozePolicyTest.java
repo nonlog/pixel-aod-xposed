@@ -585,9 +585,12 @@ public class WorkshopDirectDozePolicyTest {
         // Bright sunlight with live lux: adapts above 72 (50 nit) up to hardware backlight level.
         assertEquals(168, WorkshopDirectDozePolicy.resolveAdaptivePanoramicDozeBrightnessLevel(
                 31, 72, false, 12935.0f, 168, 225, 8191.0f));
-        // Never exceeds pre-sleep screen brightness.
+        // Never exceeds pre-sleep screen brightness on initial entry.
         assertEquals(120, WorkshopDirectDozePolicy.resolveAdaptivePanoramicDozeBrightnessLevel(
                 31, 72, false, 12935.0f, 168, 120, 8191.0f));
+        // Live ambient lux updates during AOD can brighten when moving from a dark room to sunlight.
+        assertEquals(168, WorkshopDirectDozePolicy.resolveAdaptivePanoramicDozeBrightnessLevel(
+                31, 72, false, 12935.0f, 168, 20, 8191.0f, false));
         // Before first lux sample arrives in bright sunlight (225/255), estimate proportionally.
         assertEquals(146, WorkshopDirectDozePolicy.resolveAdaptivePanoramicDozeBrightnessLevel(
                 31, 72, false, Float.NaN, -1, 225, 8191.0f));

@@ -324,6 +324,7 @@ final class PixelAodHook {
     private static volatile float pendingWorkshopFpDozeAlpha = Float.NaN;
     private static volatile WeakReference<Object> lastOnScreenFpIcon =
             new WeakReference<>(null);
+    private static final Object AOD_BIOMETRIC_TOUCH_LOCK = new Object();
     private static volatile boolean workshopFpTouchDown;
     private static volatile boolean aodBiometricTouchWakeActive;
     private static volatile long aodBiometricTouchReleasedUptimeMs;
@@ -3461,11 +3462,17 @@ final class PixelAodHook {
     }
 
     static boolean isAodBiometricTouchSuppressingWake() {
+        boolean active;
+        long releasedAt;
+        synchronized (AOD_BIOMETRIC_TOUCH_LOCK) {
+            active = aodBiometricTouchWakeActive;
+            releasedAt = aodBiometricTouchReleasedUptimeMs;
+        }
         return WorkshopDirectDozePolicy.isAodBiometricTouchWakeGuarded(
-                aodBiometricTouchWakeActive,
+                active,
                 workshopFpTouchDown,
                 isBiometricAuthUiActive(),
-                aodBiometricTouchReleasedUptimeMs,
+                releasedAt,
                 SystemClock.uptimeMillis());
     }
 
@@ -3480,29 +3487,38 @@ final class PixelAodHook {
                     || stackMode == LockscreenStackAodTransitionPolicy.Mode.AOD_HIDDEN
                     || stackMode == LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD;
             if (inAodOrPendingWake) {
-                boolean wasActive = aodBiometricTouchWakeActive;
-                aodBiometricTouchWakeActive = true;
-                aodBiometricTouchReleasedUptimeMs = 0L;
-                aodBiometricTouchGeneration++;
-                if (!wasActive) {
+                boolean newlyArmed;
+                synchronized (AOD_BIOMETRIC_TOUCH_LOCK) {
+                    newlyArmed = !aodBiometricTouchWakeActive;
+                    aodBiometricTouchWakeActive = true;
+                    aodBiometricTouchReleasedUptimeMs = 0L;
+                    aodBiometricTouchGeneration++;
+                }
+                if (newlyArmed) {
                     PixelAodLog.i("armed AOD biometric touch wake guard reason=" + reason);
                 }
             }
             return;
         }
-        if (!aodBiometricTouchWakeActive) {
-            return;
-        }
-        if (workshopFpTouchDown || isBiometricAuthUiActive()) {
-            return;
-        }
-        if (aodBiometricTouchReleasedUptimeMs <= 0L) {
+        final int gen;
+        synchronized (AOD_BIOMETRIC_TOUCH_LOCK) {
+            if (!aodBiometricTouchWakeActive) {
+                return;
+            }
+            if (workshopFpTouchDown || isBiometricAuthUiActive()) {
+                return;
+            }
+            if (aodBiometricTouchReleasedUptimeMs > 0L) {
+                return;
+            }
             aodBiometricTouchReleasedUptimeMs = SystemClock.uptimeMillis();
-            final int gen = ++aodBiometricTouchGeneration;
-            PixelAodLog.i("started AOD biometric touch release settle window ("
-                    + WorkshopDirectDozePolicy.AOD_BIOMETRIC_TOUCH_SETTLE_MILLIS
-                    + "ms) reason=" + reason);
-            MAIN.postDelayed(() -> {
+            gen = ++aodBiometricTouchGeneration;
+        }
+        PixelAodLog.i("started AOD biometric touch release settle window ("
+                + WorkshopDirectDozePolicy.AOD_BIOMETRIC_TOUCH_SETTLE_MILLIS
+                + "ms) reason=" + reason);
+        MAIN.postDelayed(() -> {
+            synchronized (AOD_BIOMETRIC_TOUCH_LOCK) {
                 if (gen != aodBiometricTouchGeneration || !aodBiometricTouchWakeActive) {
                     return;
                 }
@@ -3511,47 +3527,55 @@ final class PixelAodHook {
                 }
                 aodBiometricTouchWakeActive = false;
                 aodBiometricTouchReleasedUptimeMs = 0L;
-                Context ctx = systemUiContext;
-                boolean stillAwake = ctx != null
-                        && isPrimaryDisplayStateOn(ctx)
-                        && PixelAodClockView.isDeviceInteractive(ctx)
-                        && !PixelAodClockView.isAodActive();
-                PixelAodLog.i("AOD biometric touch settle window expired stillAwake="
-                        + stillAwake + " reason=" + reason);
-                if (stillAwake) {
-                    LockscreenStackAodTransitionController.onWakeGateStateChanged(
-                            ctx, resolveLockscreenNotificationStack(),
-                            "aod-biometric-touch-settle-expired");
-                    PixelClockPluginHostController.resyncForNativeScene(
-                            "aod-biometric-touch-settle-expired");
-                }
-            }, WorkshopDirectDozePolicy.AOD_BIOMETRIC_TOUCH_SETTLE_MILLIS + 15L);
-        }
+            }
+            Context ctx = systemUiContext;
+            boolean stillAwake = ctx != null
+                    && isPrimaryDisplayStateOn(ctx)
+                    && PixelAodClockView.isDeviceInteractive(ctx)
+                    && !PixelAodClockView.isAodActive();
+            PixelAodLog.i("AOD biometric touch settle window expired stillAwake="
+                    + stillAwake + " reason=" + reason);
+            if (stillAwake) {
+                LockscreenStackAodTransitionController.onWakeGateStateChanged(
+                        ctx, resolveLockscreenNotificationStack(),
+                        "aod-biometric-touch-settle-expired");
+                PixelClockPluginHostController.resyncForNativeScene(
+                        "aod-biometric-touch-settle-expired");
+            }
+        }, WorkshopDirectDozePolicy.AOD_BIOMETRIC_TOUCH_SETTLE_MILLIS + 15L);
     }
 
     static void clearAodBiometricTouchWakeGuard(String reason) {
-        if (aodBiometricTouchWakeActive || aodBiometricTouchReleasedUptimeMs > 0L) {
-            aodBiometricTouchWakeActive = false;
-            aodBiometricTouchReleasedUptimeMs = 0L;
-            aodBiometricTouchGeneration++;
+        boolean cleared;
+        synchronized (AOD_BIOMETRIC_TOUCH_LOCK) {
+            cleared = aodBiometricTouchWakeActive || aodBiometricTouchReleasedUptimeMs > 0L;
+            if (cleared) {
+                aodBiometricTouchWakeActive = false;
+                aodBiometricTouchReleasedUptimeMs = 0L;
+                aodBiometricTouchGeneration++;
+            }
+        }
+        if (cleared) {
             PixelAodLog.i("cleared AOD biometric touch wake guard reason=" + reason);
         }
     }
 
     static void onAodBiometricAuthFailed(String reason) {
-        if (!aodBiometricTouchWakeActive) {
-            LockscreenStackAodTransitionPolicy.Mode stackMode =
-                    LockscreenStackAodTransitionController.currentMode();
-            if (stackMode != LockscreenStackAodTransitionPolicy.Mode.AOD_HIDDEN
-                    && stackMode != LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD
-                    && !PixelAodClockView.isAodActive()) {
-                return;
+        synchronized (AOD_BIOMETRIC_TOUCH_LOCK) {
+            if (!aodBiometricTouchWakeActive) {
+                LockscreenStackAodTransitionPolicy.Mode stackMode =
+                        LockscreenStackAodTransitionController.currentMode();
+                if (stackMode != LockscreenStackAodTransitionPolicy.Mode.AOD_HIDDEN
+                        && stackMode != LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD
+                        && !PixelAodClockView.isAodActive()) {
+                    return;
+                }
+                aodBiometricTouchWakeActive = true;
             }
-            aodBiometricTouchWakeActive = true;
+            // Refresh the post-release settle window from the failure callback so ColorOS's
+            // failed-auth wind-down back to DOZE finishes before any lockscreen reveal can trigger.
+            aodBiometricTouchReleasedUptimeMs = 0L;
         }
-        // Refresh the post-release settle window from the failure callback so ColorOS's
-        // failed-auth wind-down back to DOZE finishes before any lockscreen reveal can trigger.
-        aodBiometricTouchReleasedUptimeMs = 0L;
         noteAodBiometricTouchActivity(false, "auth-failed:" + reason);
     }
 
@@ -5842,14 +5866,14 @@ final class PixelAodHook {
                 ModernHookBridge.hookBefore(method, param -> {
                     PixelUdfps2001EntryBridge.hideImmediately("KeyguardService#onStartedWakingUp");
                     lastWakeFromDozeUptimeMs = SystemClock.uptimeMillis();
-                    if (workshopFpTouchDown
-                            || isBiometricAuthUiActive()
-                            || isAodBiometricTouchSuppressingWake()) {
+                    if (workshopFpTouchDown || isBiometricAuthUiActive()) {
                         noteAodBiometricTouchActivity(true, "KeyguardService#onStartedWakingUp");
-                        if (!workshopFpTouchDown && !isBiometricAuthUiActive()) {
-                            noteAodBiometricTouchActivity(false,
-                                    "KeyguardService#onStartedWakingUp#post-tap");
-                        }
+                    } else if (isAodBiometricTouchSuppressingWake()) {
+                        // Preserve the remaining post-release settle window instead of resetting
+                        // it to a fresh 900ms, so an explicit power-button wake right after a
+                        // failed FP tap does not double the reveal delay.
+                        PixelAodLog.log("preserved active AOD biometric touch settle window across"
+                                + " KeyguardService#onStartedWakingUp");
                     } else {
                         clearAodBiometricTouchWakeGuard("KeyguardService#onStartedWakingUp");
                     }

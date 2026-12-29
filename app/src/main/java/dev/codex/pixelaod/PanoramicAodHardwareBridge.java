@@ -55,15 +55,20 @@ final class PanoramicAodHardwareBridge {
     private static volatile boolean hooksInstalled;
     private static volatile boolean hardwareChannelArmed;
     private static volatile boolean sessionActive;
+    private static volatile boolean refreshRateUpdatedInSession;
     private static volatile boolean replayingStockPanelSync;
+    private static final Object LIGHT_SENSOR_LOCK = new Object();
     private static volatile float lastAmbientLux = Float.NaN;
     private static volatile long lastAmbientLuxUptimeMs;
     private static volatile long lastInitialDozeBrightnessUptimeMs;
+    private static volatile long lastLightSensorApplyUptimeMs;
     private static volatile int lastAppliedAdaptiveLevel = -1;
     private static volatile boolean lightSensorRegistered;
+    private static volatile boolean lightSensorNormalRate;
     private static volatile float[] cachedPanoramicNits;
     private static final long AMBIENT_LUX_FRESH_WINDOW_MILLIS = 15_000L;
     private static final long ENTRY_LIGHT_UPDATE_SETTLE_MILLIS = 1_500L;
+    private static final long LIGHT_SENSOR_UPDATE_MIN_INTERVAL_MILLIS = 1_000L;
     private static final int ENTRY_LIGHT_UPDATE_MIN_DELTA = 12;
 
     private static final SensorEventListener AMBIENT_LIGHT_LISTENER = new SensorEventListener() {
@@ -76,11 +81,22 @@ final class PanoramicAodHardwareBridge {
             if (Float.isNaN(lux) || Float.isInfinite(lux) || lux < 0.0f) {
                 return;
             }
+            long now = SystemClock.uptimeMillis();
             lastAmbientLux = lux;
-            lastAmbientLuxUptimeMs = SystemClock.uptimeMillis();
+            lastAmbientLuxUptimeMs = now;
             if (sessionActive && hardwareChannelArmed) {
                 Context ctx = lastBridgeContext.get();
                 if (ctx != null && !PixelAodClockView.isDeviceInteractive(ctx)) {
+                    if (!lightSensorNormalRate) {
+                        downgradeAmbientLightSamplingToNormal(ctx);
+                    }
+                    long lastApply = lastLightSensorApplyUptimeMs;
+                    if (lastApply > 0L
+                            && now >= lastApply
+                            && (now - lastApply) < LIGHT_SENSOR_UPDATE_MIN_INTERVAL_MILLIS) {
+                        return;
+                    }
+                    lastLightSensorApplyUptimeMs = now;
                     applyAdaptiveAmbientBrightnessIfChanged(ctx, lux, "light-sensor");
                 }
             }
@@ -238,6 +254,9 @@ final class PanoramicAodHardwareBridge {
                     return;
                 }
                 int requested = (Integer) param.args[0];
+                if (requested <= 0) {
+                    return;
+                }
                 int levelOfDark = readStaticIntField(classLoader,
                         CLASS_WORKSHOP_AOD_LIGHT_CONTROLLER, "levelOfDark",
                         WorkshopDirectDozePolicy.DEFAULT_WORKSHOP_DARK_LEVEL);
@@ -408,7 +427,15 @@ final class PanoramicAodHardwareBridge {
         if (!ensureArmedIfEligible(context, null, "enter-" + reason)) {
             return;
         }
+        Object resolvedDisplayUtil = resolveAodDisplayUtil(context, aodDisplayUtil);
         if (sessionActive) {
+            if (!refreshRateUpdatedInSession && resolvedDisplayUtil != null) {
+                boolean lateRrOk = updateRefreshRateForPanoramicDoze(resolvedDisplayUtil);
+                refreshRateUpdatedInSession = lateRrOk;
+                PixelAodLog.i("updated Panoramic AOD refresh rate on late session entry"
+                        + " reason=" + reason
+                        + " rrOk=" + lateRrOk);
+            }
             return;
         }
         sessionActive = true;
@@ -416,7 +443,8 @@ final class PanoramicAodHardwareBridge {
         startAmbientLightSampling(context);
         boolean adfrOk = notifyAdfrPanoramicMode(true);
         boolean pwmOk = setPwmPulseState(context, "PANORAMIC_AOD", "PixelAodPanoramicEnter");
-        boolean rrOk = updateRefreshRateForPanoramicDoze(aodDisplayUtil);
+        boolean rrOk = updateRefreshRateForPanoramicDoze(resolvedDisplayUtil);
+        refreshRateUpdatedInSession = rrOk;
         PixelAodLog.i("entered Panoramic AOD hardware session"
                 + " reason=" + reason
                 + " armed=" + hardwareChannelArmed
@@ -431,6 +459,8 @@ final class PanoramicAodHardwareBridge {
         lastAmbientLux = Float.NaN;
         lastAmbientLuxUptimeMs = 0L;
         lastInitialDozeBrightnessUptimeMs = 0L;
+        lastLightSensorApplyUptimeMs = 0L;
+        refreshRateUpdatedInSession = false;
         if (!sessionActive) {
             return;
         }
@@ -476,8 +506,11 @@ final class PanoramicAodHardwareBridge {
 
     private static void restoreStockPanelChannel(Context context, Object smtInstance,
             String reason) {
+        stopAmbientLightSampling(context);
         hardwareChannelArmed = false;
         sessionActive = false;
+        refreshRateUpdatedInSession = false;
+        lastLightSensorApplyUptimeMs = 0L;
         notifyAdfrPanoramicMode(false);
         setPwmPulseState(context, "UNLOCK", "PixelAodPanoramicRestore");
         boolean sfOk = setSfPanoramicAod(false);
@@ -769,42 +802,79 @@ final class PanoramicAodHardwareBridge {
         if (context == null || !hardwareChannelArmed || !shouldArmForContext(context)) {
             return;
         }
-        lastBridgeContext = new WeakReference<>(context);
-        if (lightSensorRegistered) {
+        synchronized (LIGHT_SENSOR_LOCK) {
+            lastBridgeContext = new WeakReference<>(context);
+            if (lightSensorRegistered) {
+                return;
+            }
+            try {
+                SensorManager sm = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
+                if (sm == null) {
+                    return;
+                }
+                Sensor light = sm.getDefaultSensor(Sensor.TYPE_LIGHT);
+                if (light == null) {
+                    return;
+                }
+                if (sm.registerListener(AMBIENT_LIGHT_LISTENER, light,
+                        SensorManager.SENSOR_DELAY_UI)) {
+                    lightSensorRegistered = true;
+                    lightSensorNormalRate = false;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void downgradeAmbientLightSamplingToNormal(Context context) {
+        if (context == null) {
             return;
         }
-        try {
-            SensorManager sm = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
-            if (sm == null) {
+        synchronized (LIGHT_SENSOR_LOCK) {
+            if (!lightSensorRegistered || lightSensorNormalRate) {
                 return;
             }
-            Sensor light = sm.getDefaultSensor(Sensor.TYPE_LIGHT);
-            if (light == null) {
-                return;
+            try {
+                SensorManager sm = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
+                if (sm == null) {
+                    return;
+                }
+                Sensor light = sm.getDefaultSensor(Sensor.TYPE_LIGHT);
+                if (light == null) {
+                    return;
+                }
+                sm.unregisterListener(AMBIENT_LIGHT_LISTENER);
+                if (sm.registerListener(AMBIENT_LIGHT_LISTENER, light,
+                        SensorManager.SENSOR_DELAY_NORMAL)) {
+                    lightSensorRegistered = true;
+                    lightSensorNormalRate = true;
+                } else {
+                    lightSensorRegistered = false;
+                    lightSensorNormalRate = false;
+                }
+            } catch (Throwable ignored) {
             }
-            if (sm.registerListener(AMBIENT_LIGHT_LISTENER, light,
-                    SensorManager.SENSOR_DELAY_UI)) {
-                lightSensorRegistered = true;
-            }
-        } catch (Throwable ignored) {
         }
     }
 
     static void stopAmbientLightSampling(Context context) {
-        if (!lightSensorRegistered) {
-            return;
-        }
-        lightSensorRegistered = false;
-        Context ctx = context != null ? context : lastBridgeContext.get();
-        if (ctx == null) {
-            return;
-        }
-        try {
-            SensorManager sm = (SensorManager) ctx.getSystemService(Context.SENSOR_SERVICE);
-            if (sm != null) {
-                sm.unregisterListener(AMBIENT_LIGHT_LISTENER);
+        synchronized (LIGHT_SENSOR_LOCK) {
+            if (!lightSensorRegistered) {
+                return;
             }
-        } catch (Throwable ignored) {
+            lightSensorRegistered = false;
+            lightSensorNormalRate = false;
+            Context ctx = context != null ? context : lastBridgeContext.get();
+            if (ctx == null) {
+                return;
+            }
+            try {
+                SensorManager sm = (SensorManager) ctx.getSystemService(Context.SENSOR_SERVICE);
+                if (sm != null) {
+                    sm.unregisterListener(AMBIENT_LIGHT_LISTENER);
+                }
+            } catch (Throwable ignored) {
+            }
         }
     }
 
@@ -904,7 +974,8 @@ final class PanoramicAodHardwareBridge {
             return;
         }
         int targetLevel = WorkshopDirectDozePolicy.resolveAdaptivePanoramicDozeBrightnessLevel(
-                levelOfDark, levelOfLight, false, lux, luxBacklight, currentScreen, maxScreen);
+                levelOfDark, levelOfLight, false, lux, luxBacklight,
+                currentScreen, maxScreen, false);
         if (!WorkshopDirectDozePolicy.shouldApplyAdaptiveDozeBrightnessUpdate(
                 lastAppliedAdaptiveLevel, targetLevel)) {
             return;
