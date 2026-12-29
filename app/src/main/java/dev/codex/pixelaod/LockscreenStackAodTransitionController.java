@@ -208,7 +208,7 @@ final class LockscreenStackAodTransitionController {
             } else if (mode == LockscreenStackAodTransitionPolicy.Mode.AOD_HIDDEN) {
                 enforceHiddenIfNeeded(target);
             } else if (mode == LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD
-                    && !PixelAodHook.isBiometricAuthUiActive()
+                    && !isBiometricWakeBlocked()
                     && !PixelAodHook.isWorkshopFpTouchDown()
                     && !PixelAodHook.isPrimaryDisplayStateOn(ctx)) {
                 commitAodHiddenInternal(target, "wake-hold-returned-doze:" + reason);
@@ -269,7 +269,7 @@ final class LockscreenStackAodTransitionController {
             }
             View target = resolveStackWithFallback(stack);
             Context ctx = resolveContext(context, target);
-            boolean authUiActive = PixelAodHook.isBiometricAuthUiActive();
+            boolean authUiActive = isBiometricWakeBlocked();
             boolean fpTouchDown = PixelAodHook.isWorkshopFpTouchDown();
             boolean displayOn = PixelAodHook.isPrimaryDisplayStateOn(ctx);
             boolean interactive = ctx == null || PixelAodClockView.isDeviceInteractive(ctx);
@@ -382,7 +382,7 @@ final class LockscreenStackAodTransitionController {
                             || "RUNNING".equalsIgnoreCase(phaseName))) {
                 wakeTransitionReady = true;
             }
-            boolean authUiActive = PixelAodHook.isBiometricAuthUiActive();
+            boolean authUiActive = isBiometricWakeBlocked();
             boolean fpTouchDown = PixelAodHook.isWorkshopFpTouchDown();
             boolean displayOn = PixelAodHook.isPrimaryDisplayStateOn(ctx);
             if (mode == LockscreenStackAodTransitionPolicy.Mode.AOD_HIDDEN
@@ -449,7 +449,7 @@ final class LockscreenStackAodTransitionController {
                     && mode != LockscreenStackAodTransitionPolicy.Mode.WAKE_FADING)
                     && ctx != null
                     && PixelAodClockView.isDeviceInteractive(ctx)
-                    && !PixelAodHook.isBiometricAuthUiActive()
+                    && !isBiometricWakeBlocked()
                     && !PixelAodHook.isWorkshopFpTouchDown()
                     && PixelAodHook.isPrimaryDisplayStateOn(ctx)) {
                 restoreToIdleInternal(target, reason);
@@ -517,7 +517,7 @@ final class LockscreenStackAodTransitionController {
         View resolved = resolveStackWithFallback(stack);
         Context ctx = resolveContext(null, resolved);
         if (LockscreenStackAodTransitionPolicy.shouldDeferWakeReveal(
-                PixelAodHook.isBiometricAuthUiActive(),
+                isBiometricWakeBlocked(),
                 PixelAodHook.isWorkshopFpTouchDown(),
                 PixelAodHook.isPrimaryDisplayStateOn(ctx))) {
             enforceHiddenIfNeeded(resolved);
@@ -534,7 +534,7 @@ final class LockscreenStackAodTransitionController {
             wakeHeadStartScheduled = false;
             View target = resolveStackWithFallback(resolved);
             Context targetCtx = resolveContext(null, target);
-            boolean authUiActive = PixelAodHook.isBiometricAuthUiActive();
+            boolean authUiActive = isBiometricWakeBlocked();
             boolean fpTouchDown = PixelAodHook.isWorkshopFpTouchDown();
             boolean displayOn = PixelAodHook.isPrimaryDisplayStateOn(targetCtx);
             boolean interactive = targetCtx == null
@@ -1136,6 +1136,11 @@ final class LockscreenStackAodTransitionController {
             return stack.getContext();
         }
         return null;
+    }
+
+    private static boolean isBiometricWakeBlocked() {
+        return PixelAodHook.isBiometricAuthUiActive()
+                || PixelAodHook.isAodBiometricTouchSuppressingWake();
     }
 
     private static boolean isCustomAodEnabled(Context context) {

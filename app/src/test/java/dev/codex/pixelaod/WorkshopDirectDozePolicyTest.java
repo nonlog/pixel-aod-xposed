@@ -582,4 +582,49 @@ public class WorkshopDirectDozePolicyTest {
         assertFalse(WorkshopDirectDozePolicy.shouldClampStaleWakeFpAlpha(
                 false, 120L, false, 0.8f, 0.85f));
     }
+
+    @Test
+    public void adaptsPanoramicDozeBrightnessAcrossAmbientLuxAndOutdoorCap() {
+        assertEquals(6.0f / 1.6f,
+                WorkshopDirectDozePolicy.resolvePanoramicTargetNitForLux(0.0f, null), 0.01f);
+        assertEquals(76.0f / 1.6f,
+                WorkshopDirectDozePolicy.resolvePanoramicTargetNitForLux(500.0f, null), 0.01f);
+        assertEquals(323.0f / 1.6f,
+                WorkshopDirectDozePolicy.resolvePanoramicTargetNitForLux(12935.0f, null), 0.01f);
+        assertTrue(Float.isNaN(
+                WorkshopDirectDozePolicy.resolvePanoramicTargetNitForLux(-1.0f, null)));
+
+        // Bright sunlight with live lux: adapts above 72 (50 nit) up to hardware backlight level.
+        assertEquals(168, WorkshopDirectDozePolicy.resolveAdaptivePanoramicDozeBrightnessLevel(
+                31, 72, false, 12935.0f, 168, 225, 8191.0f));
+        // Never exceeds pre-sleep screen brightness.
+        assertEquals(120, WorkshopDirectDozePolicy.resolveAdaptivePanoramicDozeBrightnessLevel(
+                31, 72, false, 12935.0f, 168, 120, 8191.0f));
+        // Before first lux sample arrives in bright sunlight (225/255), estimate proportionally.
+        assertEquals(146, WorkshopDirectDozePolicy.resolveAdaptivePanoramicDozeBrightnessLevel(
+                31, 72, false, Float.NaN, -1, 225, 8191.0f));
+        // Dark room stays at low level.
+        assertEquals(31, WorkshopDirectDozePolicy.resolveAdaptivePanoramicDozeBrightnessLevel(
+                31, 72, true, Float.NaN, -1, 225, 8191.0f));
+
+        assertTrue(WorkshopDirectDozePolicy.shouldApplyAdaptiveDozeBrightnessUpdate(-1, 72));
+        assertFalse(WorkshopDirectDozePolicy.shouldApplyAdaptiveDozeBrightnessUpdate(72, 74));
+        assertTrue(WorkshopDirectDozePolicy.shouldApplyAdaptiveDozeBrightnessUpdate(72, 75));
+    }
+
+    @Test
+    public void guardsAodBiometricTouchWakeAcrossPressAndReleaseSettleWindow() {
+        assertFalse(WorkshopDirectDozePolicy.isAodBiometricTouchWakeGuarded(
+                false, true, true, 0L, 1000L));
+        assertTrue(WorkshopDirectDozePolicy.isAodBiometricTouchWakeGuarded(
+                true, true, false, 0L, 1000L));
+        assertTrue(WorkshopDirectDozePolicy.isAodBiometricTouchWakeGuarded(
+                true, false, true, 0L, 1000L));
+        assertTrue(WorkshopDirectDozePolicy.isAodBiometricTouchWakeGuarded(
+                true, false, false, 1000L, 1200L));
+        assertTrue(WorkshopDirectDozePolicy.isAodBiometricTouchWakeGuarded(
+                true, false, false, 1000L, 1449L));
+        assertFalse(WorkshopDirectDozePolicy.isAodBiometricTouchWakeGuarded(
+                true, false, false, 1000L, 1450L));
+    }
 }

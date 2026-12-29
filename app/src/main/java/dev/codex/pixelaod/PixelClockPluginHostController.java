@@ -500,7 +500,8 @@ final class PixelClockPluginHostController {
                     alreadySettled++;
                     continue;
                 }
-                if (!PixelAodRuntimeState.isDeviceInteractive(record.root.getContext())) {
+                if (!PixelAodRuntimeState.isDeviceInteractive(record.root.getContext())
+                        || PixelAodHook.isAodBiometricTouchSuppressingWake()) {
                     held++;
                     continue;
                 }
@@ -1476,6 +1477,12 @@ final class PixelClockPluginHostController {
         PixelClockPresentationModel previous = record.host.presentation();
         PixelClockPresentationModel next = mapping.presentation();
         boolean exitingAod = previous != null && previous.dozing() && !next.dozing();
+        if (exitingAod && PixelAodHook.isAodBiometricTouchSuppressingWake()) {
+            PixelAodLog.i("Pixel held AOD->Lockscreen clock morph during AOD biometric touch"
+                    + " uiState=" + renderState.uiState
+                    + " source=" + source);
+            return;
+        }
         if (exitingAod
                 && !PixelAodRuntimeState.isDeviceInteractive(context)
                 && source != null

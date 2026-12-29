@@ -27,6 +27,20 @@ final class WorkshopDirectDozePolicy {
     static final long PANORAMIC_FORCE_OFF_DELAY_MILLIS = 50L;
     static final int DEFAULT_WORKSHOP_DARK_LEVEL = 32;
     static final int DEFAULT_WORKSHOP_LIGHT_LEVEL = 71;
+    static final float PANORAMIC_AOD_NIT_DIVISOR = 1.6f;
+    static final int PANORAMIC_ADAPTIVE_BRIGHTNESS_MIN_DELTA = 3;
+    static final long AOD_BIOMETRIC_TOUCH_SETTLE_MILLIS = 450L;
+    static final float[] PANORAMIC_AOD_LUX_LEVELS = {
+            0.0f, 25.0f, 100.0f, 200.0f, 300.0f, 400.0f, 500.0f, 600.0f, 700.0f,
+            800.0f, 900.0f, 1000.0f, 1100.0f, 1200.0f, 1300.0f, 1400.0f, 1500.0f,
+            1600.0f, 1700.0f, 1800.0f, 1900.0f, 2000.0f, 2500.0f, 3000.0f, 3500.0f,
+            4000.0f, 5000.0f
+    };
+    static final float[] PANORAMIC_AOD_DEFAULT_NITS = {
+            6.0f, 42.0f, 53.0f, 61.0f, 64.0f, 68.0f, 76.0f, 82.0f, 90.0f,
+            97.0f, 104.0f, 112.0f, 119.0f, 127.0f, 131.0f, 140.0f, 144.0f,
+            152.0f, 158.0f, 166.0f, 171.0f, 209.0f, 249.0f, 294.0f, 305.0f, 323.0f
+    };
     static final float DEFAULT_PRE_DOZE_FP_ALPHA_CAP = 0.25f;
     static final float MIN_PRE_DOZE_FP_ALPHA_CAP = 0.08f;
     static final float MAX_PRE_DOZE_FP_ALPHA_CAP = 0.45f;
@@ -378,8 +392,105 @@ final class WorkshopDirectDozePolicy {
             if (currentAs255 <= low) {
                 return low;
             }
+            if (currentAs255 > high) {
+                // In bright environments before the first ambient light sensor sample arrives,
+                // start proportionally bright instead of dropping to the 50-nit indoor cap.
+                int brightEstimate = clampBrightness255(Math.round(currentAs255 * 0.65f));
+                return Math.min(currentAs255, Math.max(high, brightEstimate));
+            }
         }
         return high;
+    }
+
+    static float resolvePanoramicTargetNitForLux(float ambientLux, float[] configuredNits) {
+        float[] nits = (configuredNits != null && configuredNits.length >= PANORAMIC_AOD_DEFAULT_NITS.length)
+                ? configuredNits : PANORAMIC_AOD_DEFAULT_NITS;
+        if (Float.isNaN(ambientLux) || Float.isInfinite(ambientLux) || ambientLux < 0.0f) {
+            return Float.NaN;
+        }
+        int rank;
+        int lastLuxIdx = PANORAMIC_AOD_LUX_LEVELS.length - 1;
+        if (ambientLux >= PANORAMIC_AOD_LUX_LEVELS[lastLuxIdx]) {
+            rank = lastLuxIdx;
+        } else {
+            rank = 0;
+            for (int i = 0; i < lastLuxIdx; i++) {
+                if (ambientLux >= PANORAMIC_AOD_LUX_LEVELS[i]
+                        && ambientLux < PANORAMIC_AOD_LUX_LEVELS[i + 1]) {
+                    rank = i;
+                    break;
+                }
+            }
+        }
+        int nitIndex = Math.max(0, Math.min(nits.length - 1, rank));
+        return nits[nitIndex] / PANORAMIC_AOD_NIT_DIVISOR;
+    }
+
+    static int resolveAdaptivePanoramicDozeBrightnessLevel(
+            int levelOfDark,
+            int levelOfLight,
+            boolean isDarkEnv,
+            float ambientLux,
+            int luxBacklightLevel,
+            int currentScreenBrightness,
+            float maxScreenBrightness) {
+        int currentAs255 = normalizeScreenBrightnessTo255(
+                currentScreenBrightness, maxScreenBrightness);
+        if (!Float.isNaN(ambientLux) && !Float.isInfinite(ambientLux)
+                && ambientLux >= 0.0f && luxBacklightLevel > 0) {
+            int target = clampBrightness255(luxBacklightLevel);
+            if (currentAs255 > 0 && target > currentAs255) {
+                target = currentAs255;
+            }
+            return clampBrightness255(target);
+        }
+        return resolveInitialPanoramicDozeBrightnessLevel(
+                levelOfDark, levelOfLight, isDarkEnv, currentScreenBrightness, maxScreenBrightness);
+    }
+
+    static boolean shouldApplyAdaptiveDozeBrightnessUpdate(int previousLevel, int nextLevel) {
+        if (nextLevel < 1 || nextLevel > 255) {
+            return false;
+        }
+        if (previousLevel < 1) {
+            return true;
+        }
+        return Math.abs(nextLevel - previousLevel) >= PANORAMIC_ADAPTIVE_BRIGHTNESS_MIN_DELTA;
+    }
+
+    static boolean isAodBiometricTouchWakeGuarded(
+            boolean aodTouchWakeActive,
+            boolean fpTouchDown,
+            boolean authUiActive,
+            long releasedAtUptimeMs,
+            long nowUptimeMs) {
+        if (!aodTouchWakeActive) {
+            return false;
+        }
+        if (fpTouchDown || authUiActive) {
+            return true;
+        }
+        if (releasedAtUptimeMs <= 0L || nowUptimeMs < releasedAtUptimeMs) {
+            return false;
+        }
+        return (nowUptimeMs - releasedAtUptimeMs) < AOD_BIOMETRIC_TOUCH_SETTLE_MILLIS;
+    }
+
+    private static int normalizeScreenBrightnessTo255(
+            int currentScreenBrightness, float maxScreenBrightness) {
+        if (currentScreenBrightness <= 0) {
+            return -1;
+        }
+        if (currentScreenBrightness <= 255) {
+            return clampBrightness255(currentScreenBrightness);
+        }
+        if (maxScreenBrightness > 255f
+                && !Float.isNaN(maxScreenBrightness)
+                && !Float.isInfinite(maxScreenBrightness)) {
+            return clampBrightness255(
+                    Math.round((currentScreenBrightness / maxScreenBrightness) * 255.0f));
+        }
+        return 255;
     }
 
     static final long WAKE_FP_ALPHA_GRACE_MILLIS = 750L;

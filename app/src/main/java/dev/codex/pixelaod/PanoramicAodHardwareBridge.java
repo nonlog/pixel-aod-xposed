@@ -2,6 +2,11 @@ package dev.codex.pixelaod;
 
 import android.content.ContentResolver;
 import android.content.Context;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.Display;
 
@@ -46,10 +51,42 @@ final class PanoramicAodHardwareBridge {
     private static volatile ClassLoader cachedClassLoader;
     private static volatile WeakReference<Object> lastSmoothTransitionController =
             new WeakReference<>(null);
+    private static volatile WeakReference<Context> lastBridgeContext = new WeakReference<>(null);
     private static volatile boolean hooksInstalled;
     private static volatile boolean hardwareChannelArmed;
     private static volatile boolean sessionActive;
     private static volatile boolean replayingStockPanelSync;
+    private static volatile float lastAmbientLux = Float.NaN;
+    private static volatile long lastAmbientLuxUptimeMs;
+    private static volatile int lastAppliedAdaptiveLevel = -1;
+    private static volatile boolean lightSensorRegistered;
+    private static volatile float[] cachedPanoramicNits;
+    private static final long AMBIENT_LUX_FRESH_WINDOW_MILLIS = 15_000L;
+
+    private static final SensorEventListener AMBIENT_LIGHT_LISTENER = new SensorEventListener() {
+        @Override
+        public void onSensorChanged(SensorEvent event) {
+            if (event == null || event.values == null || event.values.length == 0) {
+                return;
+            }
+            float lux = event.values[0];
+            if (Float.isNaN(lux) || Float.isInfinite(lux) || lux < 0.0f) {
+                return;
+            }
+            lastAmbientLux = lux;
+            lastAmbientLuxUptimeMs = SystemClock.uptimeMillis();
+            if (sessionActive && hardwareChannelArmed) {
+                Context ctx = lastBridgeContext.get();
+                if (ctx != null && !PixelAodClockView.isDeviceInteractive(ctx)) {
+                    applyAdaptiveAmbientBrightnessIfChanged(ctx, lux, "light-sensor");
+                }
+            }
+        }
+
+        @Override
+        public void onAccuracyChanged(Sensor sensor, int accuracy) {
+        }
+    };
 
     private PanoramicAodHardwareBridge() {
     }
@@ -188,8 +225,7 @@ final class PanoramicAodHardwareBridge {
                 IN_SET_DOZE_BRIGHTNESS_FROM_ENV.remove();
             });
             ModernHookBridge.hookBefore(lightClass, "setAodBrightness", param -> {
-                if (!Boolean.TRUE.equals(IN_SET_DOZE_BRIGHTNESS_FROM_ENV.get())
-                        || !hardwareChannelArmed
+                if (!hardwareChannelArmed
                         || param.args == null || param.args.length == 0
                         || !(param.args[0] instanceof Integer)) {
                     return;
@@ -202,6 +238,9 @@ final class PanoramicAodHardwareBridge {
                 int levelOfDark = readStaticIntField(classLoader,
                         CLASS_WORKSHOP_AOD_LIGHT_CONTROLLER, "levelOfDark",
                         WorkshopDirectDozePolicy.DEFAULT_WORKSHOP_DARK_LEVEL);
+                int levelOfLight = readStaticIntField(classLoader,
+                        CLASS_WORKSHOP_AOD_LIGHT_CONTROLLER, "levelOfLight",
+                        WorkshopDirectDozePolicy.DEFAULT_WORKSHOP_LIGHT_LEVEL);
                 boolean isDarkEnv = false;
                 if (param.thisObject != null) {
                     try {
@@ -215,15 +254,24 @@ final class PanoramicAodHardwareBridge {
                 }
                 int currentScreen = readCurrentScreenBrightness(ctx);
                 float maxScreen = readNormalMaxScreenBrightness(classLoader, currentScreen);
-                int clamped = WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
-                        levelOfDark, requested, isDarkEnv, currentScreen, maxScreen);
-                if (clamped < requested) {
-                    param.args[0] = clamped;
-                    PixelAodLog.i("clamped Workshop initial DOZE brightness"
+                float freshLux = readFreshAmbientLux();
+                int luxBacklight = resolveBacklightLevelForLux(classLoader, ctx, freshLux);
+                int target = WorkshopDirectDozePolicy.resolveAdaptivePanoramicDozeBrightnessLevel(
+                        levelOfDark, Math.max(levelOfLight, requested), isDarkEnv,
+                        freshLux, luxBacklight, currentScreen, maxScreen);
+                if (target != requested) {
+                    param.args[0] = target;
+                    lastAppliedAdaptiveLevel = target;
+                    PixelAodLog.i("adapted Workshop DOZE brightness for Panoramic AOD"
                             + " requested=" + requested
-                            + " clamped=" + clamped
+                            + " adapted=" + target
+                            + " lux=" + freshLux
+                            + " luxBacklight=" + luxBacklight
+                            + " fromEnv=" + Boolean.TRUE.equals(IN_SET_DOZE_BRIGHTNESS_FROM_ENV.get())
                             + " currentScreen=" + currentScreen
                             + " maxScreen=" + maxScreen);
+                } else {
+                    lastAppliedAdaptiveLevel = requested;
                 }
             }, int.class);
             return true;
@@ -285,6 +333,7 @@ final class PanoramicAodHardwareBridge {
         if (loader == null) {
             loader = aodDisplayUtil.getClass().getClassLoader();
         }
+        startAmbientLightSampling(context);
         int levelOfDark = readStaticIntField(loader, CLASS_WORKSHOP_AOD_LIGHT_CONTROLLER,
                 "levelOfDark", WorkshopDirectDozePolicy.DEFAULT_WORKSHOP_DARK_LEVEL);
         int levelOfLight = readStaticIntField(loader, CLASS_WORKSHOP_AOD_LIGHT_CONTROLLER,
@@ -292,9 +341,15 @@ final class PanoramicAodHardwareBridge {
         boolean isDarkEnv = readCurrentLightControllerDarkEnv(loader, context);
         int currentScreen = readCurrentScreenBrightness(context);
         float maxScreen = readNormalMaxScreenBrightness(loader, currentScreen);
-        int targetLevel = WorkshopDirectDozePolicy.resolveInitialPanoramicDozeBrightnessLevel(
-                levelOfDark, levelOfLight, isDarkEnv, currentScreen, maxScreen);
-        float targetNit = targetLevel <= levelOfDark ? 10.0f : 50.0f;
+        float freshLux = readFreshAmbientLux();
+        int luxBacklight = resolveBacklightLevelForLux(loader, context, freshLux);
+        int targetLevel = WorkshopDirectDozePolicy.resolveAdaptivePanoramicDozeBrightnessLevel(
+                levelOfDark, levelOfLight, isDarkEnv, freshLux, luxBacklight,
+                currentScreen, maxScreen);
+        float targetNit = !Float.isNaN(freshLux)
+                ? WorkshopDirectDozePolicy.resolvePanoramicTargetNitForLux(
+                        freshLux, readPanoramicNits(context))
+                : (targetLevel <= levelOfDark ? 10.0f : 50.0f);
         float targetFloat = targetLevel / 255.0f;
         try {
             boolean applied = applyDozeScreenBrightnessFloat(aodDisplayUtil, targetFloat);
@@ -307,10 +362,14 @@ final class PanoramicAodHardwareBridge {
                 }
                 setDozeBrightness.invoke(aodDisplayUtil, targetNit, targetLevel);
             }
+            lastAppliedAdaptiveLevel = targetLevel;
             PixelAodLog.i("pre-applied Panoramic initial DOZE brightness"
                     + " reason=" + reason
                     + " targetLevel=" + targetLevel
                     + " targetFloat=" + targetFloat
+                    + " targetNit=" + targetNit
+                    + " lux=" + freshLux
+                    + " luxBacklight=" + luxBacklight
                     + " directFloat=" + applied
                     + " dark=" + levelOfDark
                     + " light=" + levelOfLight
@@ -345,6 +404,8 @@ final class PanoramicAodHardwareBridge {
             return;
         }
         sessionActive = true;
+        lastBridgeContext = new WeakReference<>(context);
+        startAmbientLightSampling(context);
         boolean adfrOk = notifyAdfrPanoramicMode(true);
         boolean pwmOk = setPwmPulseState(context, "PANORAMIC_AOD", "PixelAodPanoramicEnter");
         boolean rrOk = updateRefreshRateForPanoramicDoze(aodDisplayUtil);
@@ -357,6 +418,8 @@ final class PanoramicAodHardwareBridge {
     }
 
     static void onExitAodSession(Context context, String reason) {
+        stopAmbientLightSampling(context);
+        lastAppliedAdaptiveLevel = -1;
         if (!sessionActive) {
             return;
         }
@@ -689,6 +752,164 @@ final class PanoramicAodHardwareBridge {
             }
         }
         return currentScreen > 255 ? 8191.0f : 255.0f;
+    }
+
+    static void startAmbientLightSampling(Context context) {
+        if (context == null || !hardwareChannelArmed || !shouldArmForContext(context)) {
+            return;
+        }
+        lastBridgeContext = new WeakReference<>(context);
+        if (lightSensorRegistered) {
+            return;
+        }
+        try {
+            SensorManager sm = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
+            if (sm == null) {
+                return;
+            }
+            Sensor light = sm.getDefaultSensor(Sensor.TYPE_LIGHT);
+            if (light == null) {
+                return;
+            }
+            if (sm.registerListener(AMBIENT_LIGHT_LISTENER, light,
+                    SensorManager.SENSOR_DELAY_NORMAL)) {
+                lightSensorRegistered = true;
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static void stopAmbientLightSampling(Context context) {
+        if (!lightSensorRegistered) {
+            return;
+        }
+        lightSensorRegistered = false;
+        Context ctx = context != null ? context : lastBridgeContext.get();
+        if (ctx == null) {
+            return;
+        }
+        try {
+            SensorManager sm = (SensorManager) ctx.getSystemService(Context.SENSOR_SERVICE);
+            if (sm != null) {
+                sm.unregisterListener(AMBIENT_LIGHT_LISTENER);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static float readFreshAmbientLux() {
+        float lux = lastAmbientLux;
+        if (Float.isNaN(lux) || Float.isInfinite(lux) || lux < 0.0f) {
+            return Float.NaN;
+        }
+        long age = SystemClock.uptimeMillis() - lastAmbientLuxUptimeMs;
+        if (age < 0L || age > AMBIENT_LUX_FRESH_WINDOW_MILLIS) {
+            return Float.NaN;
+        }
+        return lux;
+    }
+
+    private static float[] readPanoramicNits(Context context) {
+        float[] cached = cachedPanoramicNits;
+        if (cached != null) {
+            return cached;
+        }
+        if (context != null) {
+            try {
+                int resId = context.getResources().getIdentifier(
+                        "config_panoramic_aod_brightness_nit", "array",
+                        context.getPackageName());
+                if (resId != 0) {
+                    int[] arr = context.getResources().getIntArray(resId);
+                    if (arr != null && arr.length >= WorkshopDirectDozePolicy.PANORAMIC_AOD_DEFAULT_NITS.length) {
+                        float[] parsed = new float[arr.length];
+                        for (int i = 0; i < arr.length; i++) {
+                            parsed[i] = arr[i];
+                        }
+                        cachedPanoramicNits = parsed;
+                        return parsed;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        cachedPanoramicNits = WorkshopDirectDozePolicy.PANORAMIC_AOD_DEFAULT_NITS;
+        return cachedPanoramicNits;
+    }
+
+    private static int resolveBacklightLevelForLux(ClassLoader loader, Context context, float lux) {
+        float targetNit = WorkshopDirectDozePolicy.resolvePanoramicTargetNitForLux(
+                lux, readPanoramicNits(context));
+        if (Float.isNaN(targetNit) || targetNit <= 0.0f) {
+            return -1;
+        }
+        return readBacklightFromNit(loader, targetNit);
+    }
+
+    private static int readBacklightFromNit(ClassLoader loader, float nit) {
+        ClassLoader resolved = loader != null ? loader : cachedClassLoader;
+        if (resolved != null) {
+            try {
+                Class<?> odmClass = ModernHookBridge.findClass(CLASS_OPLUS_DISPLAY_MANAGER, resolved);
+                Method getInstance = findMethodInHierarchy(odmClass, "getInstance");
+                if (getInstance != null) {
+                    Object odm = getInstance.invoke(null);
+                    if (odm != null) {
+                        Method getBacklight = findMethodInHierarchy(
+                                odm.getClass(), "getBacklightFromNit", int.class, float.class);
+                        if (getBacklight != null) {
+                            Object result = getBacklight.invoke(odm, Display.DEFAULT_DISPLAY, nit);
+                            if (result instanceof Number) {
+                                int level = ((Number) result).intValue();
+                                if (level >= 1 && level <= 255) {
+                                    return level;
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return -1;
+    }
+
+    private static void applyAdaptiveAmbientBrightnessIfChanged(
+            Context context, float lux, String reason) {
+        Object util = resolveAodDisplayUtil(context, null);
+        if (util == null) {
+            return;
+        }
+        ClassLoader loader = cachedClassLoader != null
+                ? cachedClassLoader : util.getClass().getClassLoader();
+        int levelOfDark = readStaticIntField(loader, CLASS_WORKSHOP_AOD_LIGHT_CONTROLLER,
+                "levelOfDark", WorkshopDirectDozePolicy.DEFAULT_WORKSHOP_DARK_LEVEL);
+        int levelOfLight = readStaticIntField(loader, CLASS_WORKSHOP_AOD_LIGHT_CONTROLLER,
+                "levelOfLight", WorkshopDirectDozePolicy.DEFAULT_WORKSHOP_LIGHT_LEVEL);
+        int currentScreen = readCurrentScreenBrightness(context);
+        float maxScreen = readNormalMaxScreenBrightness(loader, currentScreen);
+        int luxBacklight = resolveBacklightLevelForLux(loader, context, lux);
+        if (luxBacklight <= 0) {
+            return;
+        }
+        int targetLevel = WorkshopDirectDozePolicy.resolveAdaptivePanoramicDozeBrightnessLevel(
+                levelOfDark, levelOfLight, false, lux, luxBacklight, currentScreen, maxScreen);
+        if (!WorkshopDirectDozePolicy.shouldApplyAdaptiveDozeBrightnessUpdate(
+                lastAppliedAdaptiveLevel, targetLevel)) {
+            return;
+        }
+        float targetFloat = targetLevel / 255.0f;
+        if (applyDozeScreenBrightnessFloat(util, targetFloat)) {
+            int previous = lastAppliedAdaptiveLevel;
+            lastAppliedAdaptiveLevel = targetLevel;
+            PixelAodLog.i("updated adaptive Panoramic AOD brightness"
+                    + " reason=" + reason
+                    + " lux=" + lux
+                    + " previousLevel=" + previous
+                    + " targetLevel=" + targetLevel
+                    + " targetFloat=" + targetFloat
+                    + " currentScreen=" + currentScreen);
+        }
     }
 
     private static int readStaticIntField(ClassLoader loader, String className,
