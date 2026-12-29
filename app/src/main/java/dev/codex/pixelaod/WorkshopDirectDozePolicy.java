@@ -448,16 +448,36 @@ final class WorkshopDirectDozePolicy {
             boolean capByCurrentScreen) {
         int currentAs255 = normalizeScreenBrightnessTo255(
                 currentScreenBrightness, maxScreenBrightness);
+        int darkFloor = clampBrightness255(
+                levelOfDark > 0 ? levelOfDark : DEFAULT_WORKSHOP_DARK_LEVEL);
+        int lightFloor = clampBrightness255(
+                levelOfLight > 0 ? levelOfLight : DEFAULT_WORKSHOP_LIGHT_LEVEL);
+        int low = Math.min(darkFloor, lightFloor);
+        int high = Math.max(darkFloor, lightFloor);
         if (!Float.isNaN(ambientLux) && !Float.isInfinite(ambientLux)
                 && ambientLux >= 0.0f && luxBacklightLevel > 0) {
-            int target = clampBrightness255(luxBacklightLevel);
-            int lightFloor = clampBrightness255(
-                    levelOfLight > 0 ? levelOfLight : DEFAULT_WORKSHOP_LIGHT_LEVEL);
-            if (!isDarkEnv && ambientLux >= 100.0f && target < lightFloor) {
-                target = lightFloor;
+            // ColorOS's rank-0 (<25 lux) nit entry (~3.75 nit) maps to backlight level ~3/255,
+            // far below Workshop AOD's own dark floor (levelOfDark ~31/255). On under-display
+            // Fusion ALS panels, screen-off dimming also causes transient 1..22 lux dips before
+            // settling back to room lux (~26+ lux), which would plunge AOD near-black and jump up.
+            if (ambientLux < PANORAMIC_AOD_LUX_LEVELS[1] && luxBacklightLevel < low) {
+                if (isDarkEnv || (currentAs255 > 0 && currentAs255 <= low)) {
+                    return low;
+                }
+                int fallback = resolveInitialPanoramicDozeBrightnessLevel(
+                        levelOfDark, levelOfLight, false, currentScreenBrightness,
+                        maxScreenBrightness);
+                if (capByCurrentScreen && currentAs255 > 0 && fallback > currentAs255) {
+                    fallback = currentAs255;
+                }
+                return clampBrightness255(Math.max(low, fallback));
+            }
+            int target = clampBrightness255(Math.max(low, luxBacklightLevel));
+            if (!isDarkEnv && ambientLux >= 100.0f && target < high) {
+                target = high;
             }
             if (capByCurrentScreen && currentAs255 > 0 && target > currentAs255) {
-                target = currentAs255;
+                target = Math.max(low, currentAs255);
             }
             return clampBrightness255(target);
         }

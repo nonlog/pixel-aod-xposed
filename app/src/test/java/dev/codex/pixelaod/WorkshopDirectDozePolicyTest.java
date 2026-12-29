@@ -594,9 +594,18 @@ public class WorkshopDirectDozePolicyTest {
         // Before first lux sample arrives in bright sunlight (225/255), estimate proportionally.
         assertEquals(146, WorkshopDirectDozePolicy.resolveAdaptivePanoramicDozeBrightnessLevel(
                 31, 72, false, Float.NaN, -1, 225, 8191.0f));
-        // Dark room stays at low level.
+        // Dark room stays at low level (even when rank-0 lux maps to backlight level 3).
         assertEquals(31, WorkshopDirectDozePolicy.resolveAdaptivePanoramicDozeBrightnessLevel(
                 31, 72, true, Float.NaN, -1, 225, 8191.0f));
+        assertEquals(31, WorkshopDirectDozePolicy.resolveAdaptivePanoramicDozeBrightnessLevel(
+                31, 72, true, 1.45f, 3, 68, 8191.0f));
+        assertEquals(31, WorkshopDirectDozePolicy.resolveAdaptivePanoramicDozeBrightnessLevel(
+                31, 72, false, 1.45f, 3, 25, 8191.0f));
+        // Transient <25 lux under-display Fusion ALS dips during lit-room screen-off never plunge to 3.
+        assertEquals(72, WorkshopDirectDozePolicy.resolveAdaptivePanoramicDozeBrightnessLevel(
+                31, 72, false, 1.98f, 3, 73, 8191.0f));
+        assertEquals(68, WorkshopDirectDozePolicy.resolveAdaptivePanoramicDozeBrightnessLevel(
+                31, 72, false, 22.58f, 3, 68, 8191.0f));
 
         assertTrue(WorkshopDirectDozePolicy.shouldApplyAdaptiveDozeBrightnessUpdate(-1, 72));
         assertFalse(WorkshopDirectDozePolicy.shouldApplyAdaptiveDozeBrightnessUpdate(72, 74));
