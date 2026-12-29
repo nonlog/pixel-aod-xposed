@@ -3,12 +3,10 @@ package dev.codex.pixelaod;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
-import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.ViewTreeObserver;
-import android.widget.FrameLayout;
 import android.widget.ImageView;
 
 import java.lang.ref.WeakReference;
@@ -16,13 +14,13 @@ import java.lang.ref.WeakReference;
 /**
  * Pixel-native same-frame AOD fingerprint fade-in bridge for 2001 (unlocked desktop -> AOD) sleep.
  *
- * <p>On OnePlus 12 / ColorOS 17, 2001 desktop sleep keeps {@code OnScreenFingerprintIcon} hidden
- * for ~500ms until {@code Display.STATE_DOZE} activates, whereas Pixel's native AOD fades in the
- * clock and fingerprint icon together on the exact same frames. This bridge mounts an identical
- * {@link PixelUdfpsDrawable} inside the same {@code NotificationShade} root window as
- * {@link PixelClockHostView}, mirrors the clock host's effective fade-in alpha on every PreDraw
- * frame, and hands off seamlessly once {@code OnScreenFingerprintIcon} commits its first DOZE
- * frame (0px shift, 0 highlight spike, 0 disappear-reappear).</p>
+ * <p>Attaches an identical vector {@link PixelUdfpsDrawable} (white dashed AOD outline) directly
+ * to the {@code NotificationShade} root's {@link android.view.ViewGroupOverlay}, which Android
+ * always draws strictly after all children and scrims in {@code View#draw}. On every PreDraw
+ * frame it mirrors {@link PixelClockHostView}'s effective alpha (scaled by
+ * {@link PixelUdfpsDimmedOverlayPolicy#AOD_OVERLAY_ALPHA}) so the clock and fingerprint icon fade
+ * in together on the exact same frames as native Pixel AOD, then hands off seamlessly once
+ * {@code OnScreenFingerprintIcon} commits its first {@code Display.STATE_DOZE} frame.</p>
  */
 final class PixelUdfps2001EntryBridge {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -30,7 +28,13 @@ final class PixelUdfps2001EntryBridge {
 
     private static int generation;
     private static volatile boolean active;
-    private static WeakReference<ImageView> bridgeViewRef = new WeakReference<>(null);
+    private static PixelUdfpsDrawable overlayDrawable;
+    private static int lastAppliedAlpha = -1;
+    private static int boundLeft;
+    private static int boundTop;
+    private static int boundRight;
+    private static int boundBottom;
+    private static boolean loggedFirstVisible;
     private static WeakReference<ViewGroup> attachedRootRef = new WeakReference<>(null);
     private static WeakReference<ViewTreeObserver> attachedVtoRef = new WeakReference<>(null);
 
@@ -72,11 +76,10 @@ final class PixelUdfps2001EntryBridge {
                 return;
             }
             ViewGroup root = (ViewGroup) rootView;
-            ImageView bridge = ensureBridgeView(root, context);
-            if (bridge == null) {
-                return;
-            }
-            PixelUdfpsDrawable drawable = (PixelUdfpsDrawable) bridge.getDrawable();
+            removeOverlayFromRoot();
+
+            PixelUdfpsDrawable drawable = new PixelUdfpsDrawable(
+                    context.getApplicationContext(), true, true);
             drawable.setPressed(false);
             drawable.setExitFadeAlpha(1f);
             drawable.setSuppressedByDimmedOverlay(false);
@@ -90,35 +93,32 @@ final class PixelUdfps2001EntryBridge {
             }
             int left = Math.round(centerX - size / 2f) - rootLoc[0];
             int top = Math.round(centerY - size / 2f) - rootLoc[1];
-            ViewGroup.LayoutParams rawLp = bridge.getLayoutParams();
-            if (rawLp instanceof FrameLayout.LayoutParams) {
-                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) rawLp;
-                if (lp.width != size || lp.height != size
-                        || lp.leftMargin != left || lp.topMargin != top) {
-                    lp.width = size;
-                    lp.height = size;
-                    lp.gravity = Gravity.TOP | Gravity.LEFT;
-                    lp.leftMargin = left;
-                    lp.topMargin = top;
-                    bridge.setLayoutParams(lp);
-                }
-            } else {
-                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(size, size);
-                lp.gravity = Gravity.TOP | Gravity.LEFT;
-                lp.leftMargin = left;
-                lp.topMargin = top;
-                bridge.setLayoutParams(lp);
+            boundLeft = left;
+            boundTop = top;
+            boundRight = left + size;
+            boundBottom = top + size;
+            drawable.setBounds(boundLeft, boundTop, boundRight, boundBottom);
+            drawable.setAlpha(0);
+
+            try {
+                root.getOverlay().add(drawable);
+            } catch (Throwable t) {
+                PixelAodLog.log("failed to add Pixel UDFPS 2001 entry bridge overlay", t);
+                return;
             }
 
+            overlayDrawable = drawable;
+            attachedRootRef = new WeakReference<>(root);
+            lastAppliedAlpha = 0;
+            loggedFirstVisible = false;
             final int gen = ++generation;
             active = true;
-            bridge.setVisibility(View.VISIBLE);
-            bridge.bringToFront();
             ensurePreDrawHook(root);
             syncAlphaWithClockHost();
             PixelAodLog.i("armed Pixel UDFPS 2001 same-frame AOD entry bridge"
                     + " center=(" + Math.round(centerX) + "," + Math.round(centerY) + ")"
-                    + " size=" + size
+                    + " bounds=[" + boundLeft + "," + boundTop + "," + boundRight + "," + boundBottom + "]"
+                    + " root=" + root.getClass().getSimpleName()
                     + " reason=" + reason);
 
             MAIN.postDelayed(() -> {
@@ -163,27 +163,46 @@ final class PixelUdfps2001EntryBridge {
         active = false;
         generation++;
         detachPreDrawHook();
-        ImageView bridge = bridgeViewRef.get();
-        if (bridge != null && bridge.getVisibility() != View.GONE) {
-            bridge.setAlpha(0f);
-            bridge.setVisibility(View.GONE);
-        }
+        removeOverlayFromRoot();
         PixelAodLog.i("hid Pixel UDFPS 2001 same-frame AOD entry bridge reason=" + reason);
+    }
+
+    private static void removeOverlayFromRoot() {
+        ViewGroup root = attachedRootRef.get();
+        PixelUdfpsDrawable drawable = overlayDrawable;
+        overlayDrawable = null;
+        lastAppliedAlpha = -1;
+        if (root != null && drawable != null) {
+            try {
+                root.getOverlay().remove(drawable);
+                root.invalidate(boundLeft, boundTop, boundRight, boundBottom);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private static void syncAlphaWithClockHost() {
         if (!active) {
             return;
         }
-        ImageView bridge = bridgeViewRef.get();
-        if (bridge == null) {
+        PixelUdfpsDrawable drawable = overlayDrawable;
+        ViewGroup root = attachedRootRef.get();
+        if (drawable == null || root == null) {
             return;
         }
         View clockHost = PixelClockPluginHostController.findActivePrimaryHostView();
-        float effectiveClockAlpha = computeEffectiveRelativeAlpha(clockHost, attachedRootRef.get());
-        float targetAlpha = effectiveClockAlpha * PixelUdfpsDimmedOverlayPolicy.AOD_OVERLAY_ALPHA;
-        if (Math.abs(bridge.getAlpha() - targetAlpha) > 0.002f) {
-            bridge.setAlpha(targetAlpha);
+        float effectiveClockAlpha = computeEffectiveRelativeAlpha(clockHost, root);
+        int targetAlpha = Math.max(0, Math.min(255, Math.round(
+                effectiveClockAlpha * PixelUdfpsDimmedOverlayPolicy.AOD_OVERLAY_ALPHA * 255f)));
+        if (targetAlpha != lastAppliedAlpha) {
+            lastAppliedAlpha = targetAlpha;
+            drawable.setAlpha(targetAlpha);
+            root.invalidate(boundLeft, boundTop, boundRight, boundBottom);
+            if (!loggedFirstVisible && targetAlpha > 0) {
+                loggedFirstVisible = true;
+                PixelAodLog.i("Pixel UDFPS 2001 bridge first visible alpha=" + targetAlpha
+                        + " effectiveClockAlpha=" + effectiveClockAlpha);
+            }
         }
     }
 
@@ -206,38 +225,6 @@ final class PixelUdfps2001EntryBridge {
             current = parent instanceof View ? (View) parent : null;
         }
         return Math.max(0f, Math.min(1f, alpha));
-    }
-
-    private static ImageView ensureBridgeView(ViewGroup root, Context context) {
-        ImageView existing = bridgeViewRef.get();
-        ViewGroup prevRoot = attachedRootRef.get();
-        if (existing != null && prevRoot == root && existing.getParent() == root) {
-            return existing;
-        }
-        if (existing != null && existing.getParent() instanceof ViewGroup) {
-            try {
-                ((ViewGroup) existing.getParent()).removeView(existing);
-            } catch (Throwable ignored) {
-            }
-        }
-        try {
-            ImageView view = new ImageView(context.getApplicationContext());
-            view.setScaleType(ImageView.ScaleType.CENTER);
-            view.setImageDrawable(new PixelUdfpsDrawable(context.getApplicationContext(), true, true));
-            view.setClickable(false);
-            view.setFocusable(false);
-            view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            view.setElevation(100f);
-            view.setAlpha(0f);
-            view.setVisibility(View.GONE);
-            root.addView(view);
-            bridgeViewRef = new WeakReference<>(view);
-            attachedRootRef = new WeakReference<>(root);
-            return view;
-        } catch (Throwable t) {
-            PixelAodLog.log("failed to attach Pixel UDFPS 2001 entry bridge view", t);
-            return null;
-        }
     }
 
     private static void ensurePreDrawHook(ViewGroup root) {
