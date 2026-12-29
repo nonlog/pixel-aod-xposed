@@ -467,7 +467,7 @@ final class WorkshopDirectDozePolicy {
                 int fallback = resolveInitialPanoramicDozeBrightnessLevel(
                         levelOfDark, levelOfLight, false, currentScreenBrightness,
                         maxScreenBrightness);
-                if (capByCurrentScreen && currentAs255 > 0 && fallback > currentAs255) {
+                if (currentAs255 > 0 && fallback > currentAs255) {
                     fallback = currentAs255;
                 }
                 return clampBrightness255(Math.max(low, fallback));

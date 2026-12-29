@@ -606,6 +606,8 @@ public class WorkshopDirectDozePolicyTest {
                 31, 72, false, 1.98f, 3, 73, 8191.0f));
         assertEquals(68, WorkshopDirectDozePolicy.resolveAdaptivePanoramicDozeBrightnessLevel(
                 31, 72, false, 22.58f, 3, 68, 8191.0f));
+        assertEquals(59, WorkshopDirectDozePolicy.resolveAdaptivePanoramicDozeBrightnessLevel(
+                31, 72, false, 0.0f, 3, 59, 8191.0f, false));
 
         assertTrue(WorkshopDirectDozePolicy.shouldApplyAdaptiveDozeBrightnessUpdate(-1, 72));
         assertFalse(WorkshopDirectDozePolicy.shouldApplyAdaptiveDozeBrightnessUpdate(72, 74));
