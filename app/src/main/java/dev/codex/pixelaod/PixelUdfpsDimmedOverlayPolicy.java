@@ -43,11 +43,30 @@ final class PixelUdfpsDimmedOverlayPolicy {
             boolean liveTouchDown,
             boolean primaryIconVisible,
             float primaryViewAlpha) {
+        return shouldUseDimmedOverlay(hasDimLayer, displayInDoze, aod, interactiveOrWaking,
+                liveTouchDown, primaryIconVisible, primaryViewAlpha, true);
+    }
+
+    static boolean shouldUseDimmedOverlay(
+            boolean hasDimLayer,
+            boolean displayInDoze,
+            boolean aod,
+            boolean interactiveOrWaking,
+            boolean liveTouchDown,
+            boolean primaryIconVisible,
+            float primaryViewAlpha,
+            boolean fromInteractiveLockscreen) {
         if (!hasDimLayer || liveTouchDown || !primaryIconVisible) {
             return false;
         }
         if (!aod || interactiveOrWaking) {
             return true;
+        }
+        // On 2001 non-lockscreen sleep, NotificationShade covers z=3 before Display.STATE_DOZE
+        // arrives; render directly on the primary AOD carrier (z=1090519090) so the icon never
+        // appears, gets occluded by NotificationShade, and reappears on DOZE entry.
+        if (!fromInteractiveLockscreen) {
+            return false;
         }
         return !displayInDoze;
     }

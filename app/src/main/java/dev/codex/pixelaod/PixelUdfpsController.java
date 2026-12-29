@@ -322,9 +322,11 @@ final class PixelUdfpsController {
                     boolean displayInDoze = isDisplayInDoze(icon);
                     boolean interactiveOrWaking = WAKING_FROM_DOZE.get()
                             || PixelAodClockView.isDeviceInteractive(ctx);
+                    boolean fromLockscreen =
+                            PixelAodRuntimeState.wasScreenOffFromInteractiveLockscreen();
                     boolean wantDimmedOverlay = PixelUdfpsDimmedOverlayPolicy.shouldUseDimmedOverlay(
                             hasDimLayer, displayInDoze, aod, interactiveOrWaking,
-                            liveTouchDown, true, icon.getAlpha());
+                            liveTouchDown, true, icon.getAlpha(), fromLockscreen);
                     if (!PixelUdfpsDimmedOverlayPolicy.shouldSuppressPrimaryDrawable(
                             hasDimLayer, wantDimmedOverlay, liveTouchDown)) {
                         return;
@@ -770,6 +772,7 @@ final class PixelUdfpsController {
                             Object uiMech = PixelUdfpsStateMachine.resolveAuthenticationUiMech(
                                     className, callbackOuter, lastUiMech.get());
                             stopPress(uiMech, target.getName());
+                            PixelAodHook.onAodBiometricAuthFailed(target.getName());
                             Context failCtx = contextFrom(null, uiMech);
                             if (failCtx != null && !PixelAodRuntimeState.isDeviceInteractive(failCtx)) {
                                 PixelClockPluginHostController.resyncForNativeScene(
@@ -1022,9 +1025,10 @@ final class PixelUdfpsController {
         boolean primaryVisible = icon.getVisibility() == View.VISIBLE;
         boolean interactiveOrWaking = WAKING_FROM_DOZE.get()
                 || PixelAodClockView.isDeviceInteractive(resolved);
+        boolean fromLockscreen = PixelAodRuntimeState.wasScreenOffFromInteractiveLockscreen();
         boolean wantDimmedOverlay = PixelUdfpsDimmedOverlayPolicy.shouldUseDimmedOverlay(
                 hasDimLayer, displayInDoze, aod, interactiveOrWaking,
-                liveTouchDown, primaryVisible, icon.getAlpha());
+                liveTouchDown, primaryVisible, icon.getAlpha(), fromLockscreen);
         if (!wantDimmedOverlay && PixelUdfpsDimmedOverlayPolicy.shouldPromotePrimaryAlphaOnDozeHandoff(
                 displayInDoze, aod, interactiveOrWaking, liveTouchDown,
                 primaryVisible, icon.getAlpha())) {

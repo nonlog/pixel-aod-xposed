@@ -206,8 +206,9 @@ final class AodFingerprintRevealSyncController {
         boolean interactive = context == null || PixelAodClockView.isDeviceInteractive(context);
         boolean nativeAodShowing = isVendorAodShowing(aodLayout);
         boolean attached = aodLayout != null && aodLayout.isAttachedToWindow();
+        boolean panoramicArmed = PanoramicAodHardwareBridge.isHardwareChannelArmed();
         if (!AodFingerprintRevealSyncPolicy.shouldSynchronize(moduleEnabled, customAodEnabled,
-                replacementRequested, interactive, nativeAodShowing, attached)) {
+                replacementRequested, interactive, nativeAodShowing, attached, panoramicArmed)) {
             cancel(icon, true, source + "#ineligible");
             return;
         }
@@ -306,16 +307,28 @@ final class AodFingerprintRevealSyncController {
     private static void applySynchronizedAlpha(ImageView icon, float progress) {
         float nativeAlpha = nativeBrightnessAlpha(icon);
         float target = AodFingerprintRevealSyncPolicy.synchronizedIconAlpha(nativeAlpha, progress);
-        if (Math.abs(icon.getAlpha() - target) > 0.002f) {
-            icon.setAlpha(target);
-        }
+        applyIconAlphaSafe(icon, target);
     }
 
     private static void restoreNativeAlpha(ImageView icon) {
         float target = nativeBrightnessAlpha(icon);
-        if (Math.abs(icon.getAlpha() - target) > 0.002f) {
-            icon.setAlpha(target);
+        applyIconAlphaSafe(icon, target);
+    }
+
+    private static void applyIconAlphaSafe(ImageView icon, float target) {
+        if (icon == null || Math.abs(icon.getAlpha() - target) <= 0.002f) {
+            return;
         }
+        android.os.Handler handler = icon.getHandler();
+        if (handler != null && handler.getLooper() != android.os.Looper.myLooper()) {
+            handler.post(() -> {
+                if (Math.abs(icon.getAlpha() - target) > 0.002f) {
+                    icon.setAlpha(target);
+                }
+            });
+            return;
+        }
+        icon.setAlpha(target);
     }
 
     private static float revealProgress(View aodLayout) {

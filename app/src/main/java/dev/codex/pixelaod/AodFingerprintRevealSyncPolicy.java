@@ -10,12 +10,20 @@ final class AodFingerprintRevealSyncPolicy {
     static boolean shouldSynchronize(boolean moduleEnabled, boolean customAodEnabled,
             boolean replacementRequested, boolean interactive, boolean nativeAodShowing,
             boolean aodLayoutAttached) {
+        return shouldSynchronize(moduleEnabled, customAodEnabled, replacementRequested,
+                interactive, nativeAodShowing, aodLayoutAttached, false);
+    }
+
+    static boolean shouldSynchronize(boolean moduleEnabled, boolean customAodEnabled,
+            boolean replacementRequested, boolean interactive, boolean nativeAodShowing,
+            boolean aodLayoutAttached, boolean panoramicDirectDozeArmed) {
         return moduleEnabled
                 && customAodEnabled
                 && !replacementRequested
                 && !interactive
                 && nativeAodShowing
-                && aodLayoutAttached;
+                && aodLayoutAttached
+                && !panoramicDirectDozeArmed;
     }
 
     static float revealProgress(boolean aodLayoutShown, float aodLayoutAlpha,

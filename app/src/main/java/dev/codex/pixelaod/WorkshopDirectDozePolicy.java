@@ -29,7 +29,7 @@ final class WorkshopDirectDozePolicy {
     static final int DEFAULT_WORKSHOP_LIGHT_LEVEL = 71;
     static final float PANORAMIC_AOD_NIT_DIVISOR = 1.6f;
     static final int PANORAMIC_ADAPTIVE_BRIGHTNESS_MIN_DELTA = 3;
-    static final long AOD_BIOMETRIC_TOUCH_SETTLE_MILLIS = 450L;
+    static final long AOD_BIOMETRIC_TOUCH_SETTLE_MILLIS = 900L;
     static final float[] PANORAMIC_AOD_LUX_LEVELS = {
             0.0f, 25.0f, 100.0f, 200.0f, 300.0f, 400.0f, 500.0f, 600.0f, 700.0f,
             800.0f, 900.0f, 1000.0f, 1100.0f, 1200.0f, 1300.0f, 1400.0f, 1500.0f,

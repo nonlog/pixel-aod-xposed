@@ -3538,6 +3538,23 @@ final class PixelAodHook {
         }
     }
 
+    static void onAodBiometricAuthFailed(String reason) {
+        if (!aodBiometricTouchWakeActive) {
+            LockscreenStackAodTransitionPolicy.Mode stackMode =
+                    LockscreenStackAodTransitionController.currentMode();
+            if (stackMode != LockscreenStackAodTransitionPolicy.Mode.AOD_HIDDEN
+                    && stackMode != LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD
+                    && !PixelAodClockView.isAodActive()) {
+                return;
+            }
+            aodBiometricTouchWakeActive = true;
+        }
+        // Refresh the post-release settle window from the failure callback so ColorOS's
+        // failed-auth wind-down back to DOZE finishes before any lockscreen reveal can trigger.
+        aodBiometricTouchReleasedUptimeMs = 0L;
+        noteAodBiometricTouchActivity(false, "auth-failed:" + reason);
+    }
+
     static boolean isPrimaryDisplayStateOn(Context context) {
         Context ctx = context != null ? context : systemUiContext;
         if (ctx != null) {
@@ -5818,8 +5835,14 @@ final class PixelAodHook {
             } else if ("onStartedWakingUp".equals(name)) {
                 ModernHookBridge.hookBefore(method, param -> {
                     lastWakeFromDozeUptimeMs = SystemClock.uptimeMillis();
-                    if (workshopFpTouchDown || isBiometricAuthUiActive()) {
+                    if (workshopFpTouchDown
+                            || isBiometricAuthUiActive()
+                            || isAodBiometricTouchSuppressingWake()) {
                         noteAodBiometricTouchActivity(true, "KeyguardService#onStartedWakingUp");
+                        if (!workshopFpTouchDown && !isBiometricAuthUiActive()) {
+                            noteAodBiometricTouchActivity(false,
+                                    "KeyguardService#onStartedWakingUp#post-tap");
+                        }
                     } else {
                         clearAodBiometricTouchWakeGuard("KeyguardService#onStartedWakingUp");
                     }

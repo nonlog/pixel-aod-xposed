@@ -251,7 +251,7 @@ final class LockscreenStackAodTransitionController {
             currentMultiplier = 0.0f;
             enforceHiddenIfNeeded(target);
             PixelAodLog.i("holding lockscreen notification stack for wallpaper wake"
-                    + " authUi=" + PixelAodHook.isBiometricAuthUiActive()
+                    + " authUi=" + isBiometricWakeBlocked()
                     + " fpTouch=" + PixelAodHook.isWorkshopFpTouchDown()
                     + " reason=" + reason);
 
@@ -465,7 +465,7 @@ final class LockscreenStackAodTransitionController {
         }
         View target = resolveStackWithFallback(targetRef);
         Context ctx = resolveContext(null, target);
-        boolean authUiActive = PixelAodHook.isBiometricAuthUiActive();
+        boolean authUiActive = isBiometricWakeBlocked();
         boolean fpTouchDown = PixelAodHook.isWorkshopFpTouchDown();
         boolean displayOn = PixelAodHook.isPrimaryDisplayStateOn(ctx);
         boolean interactive = ctx == null || PixelAodClockView.isDeviceInteractive(ctx);
@@ -490,7 +490,7 @@ final class LockscreenStackAodTransitionController {
         }
         View target = resolveStackWithFallback(targetRef);
         Context ctx = resolveContext(null, target);
-        boolean authUiActive = PixelAodHook.isBiometricAuthUiActive();
+        boolean authUiActive = isBiometricWakeBlocked();
         boolean fpTouchDown = PixelAodHook.isWorkshopFpTouchDown();
         boolean displayOn = PixelAodHook.isPrimaryDisplayStateOn(ctx);
         boolean interactive = ctx == null || PixelAodClockView.isDeviceInteractive(ctx);

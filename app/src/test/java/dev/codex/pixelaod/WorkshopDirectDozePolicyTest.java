@@ -623,8 +623,8 @@ public class WorkshopDirectDozePolicyTest {
         assertTrue(WorkshopDirectDozePolicy.isAodBiometricTouchWakeGuarded(
                 true, false, false, 1000L, 1200L));
         assertTrue(WorkshopDirectDozePolicy.isAodBiometricTouchWakeGuarded(
-                true, false, false, 1000L, 1449L));
+                true, false, false, 1000L, 1899L));
         assertFalse(WorkshopDirectDozePolicy.isAodBiometricTouchWakeGuarded(
-                true, false, false, 1000L, 1450L));
+                true, false, false, 1000L, 1900L));
     }
 }
