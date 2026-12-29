@@ -1084,7 +1084,10 @@ final class PixelUdfpsController {
         boolean handOffFromEntryBridge = !useDimmedOverlay
                 && primaryVisible && displayInDoze && aod && !interactiveOrWaking
                 && PixelUdfps2001EntryBridge.isActive();
-        drawable.setSuppressedByDimmedOverlay(useDimmedOverlay || handOffFromEntryBridge);
+        drawable.setSuppressedByDimmedOverlay(useDimmedOverlay);
+        if (handOffFromEntryBridge) {
+            drawable.setSuppressedByDimmedOverlay(true);
+        }
         drawable.setPressed(PixelUdfpsPressedVisualPolicy.primaryDrawablePressed(
                 liveTouchDown, hdrEnabled));
         if (icon.getDrawable() != drawable) {
