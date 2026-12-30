@@ -15,6 +15,8 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Bridges ColorOS's native Panoramic AOD hardware channel so Workshop AOD sessions can
@@ -62,7 +64,15 @@ final class PanoramicAodHardwareBridge {
     private static volatile long lastAmbientLuxUptimeMs;
     private static volatile long lastInitialDozeBrightnessUptimeMs;
     private static volatile int lastAppliedAdaptiveLevel = -1;
+    private static final ExecutorService LIGHT_SENSOR_EXECUTOR =
+            Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "PixelAodLightSensor");
+                t.setDaemon(true);
+                return t;
+            });
+    private static volatile boolean lightSensorDesired;
     private static volatile boolean lightSensorRegistered;
+    private static volatile float cachedNormalMaxScreenBrightness = Float.NaN;
     private static volatile float[] cachedPanoramicNits;
     private static final long AMBIENT_LUX_FRESH_WINDOW_MILLIS = 15_000L;
     private static final long ENTRY_LIGHT_UPDATE_SETTLE_MILLIS = 1_500L;
@@ -403,6 +413,10 @@ final class PanoramicAodHardwareBridge {
                 restoreStockPanelChannel(context, smtInstance, reason);
             }
             return false;
+        }
+        if (WorkshopDirectDozePolicy.shouldSkipRedundantPanoramicChannelRearm(
+                hardwareChannelArmed, reason)) {
+            return true;
         }
         return armPanoramicPanelChannel(context, smtInstance, reason);
     }
@@ -756,6 +770,10 @@ final class PanoramicAodHardwareBridge {
     }
 
     private static float readNormalMaxScreenBrightness(ClassLoader loader, int currentScreen) {
+        float cached = cachedNormalMaxScreenBrightness;
+        if (!Float.isNaN(cached) && cached > 0f) {
+            return cached;
+        }
         if (loader != null) {
             try {
                 Class<?> odmClass = ModernHookBridge.findClass(CLASS_OPLUS_DISPLAY_MANAGER, loader);
@@ -770,6 +788,7 @@ final class PanoramicAodHardwareBridge {
                             if (result instanceof Number) {
                                 float value = ((Number) result).floatValue();
                                 if (value > 0f && !Float.isNaN(value) && !Float.isInfinite(value)) {
+                                    cachedNormalMaxScreenBrightness = value;
                                     return value;
                                 }
                             }
@@ -786,47 +805,71 @@ final class PanoramicAodHardwareBridge {
         if (context == null || !hardwareChannelArmed || !shouldArmForContext(context)) {
             return;
         }
+        final Context appContext = context.getApplicationContext() != null
+                ? context.getApplicationContext() : context;
         synchronized (LIGHT_SENSOR_LOCK) {
-            lastBridgeContext = new WeakReference<>(context);
-            if (lightSensorRegistered) {
+            lastBridgeContext = new WeakReference<>(appContext);
+            if (lightSensorDesired && lightSensorRegistered) {
                 return;
             }
-            try {
-                SensorManager sm = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
-                if (sm == null) {
-                    return;
-                }
-                Sensor light = sm.getDefaultSensor(Sensor.TYPE_LIGHT);
-                if (light == null) {
-                    return;
-                }
-                if (sm.registerListener(AMBIENT_LIGHT_LISTENER, light,
-                        SensorManager.SENSOR_DELAY_UI)) {
-                    lightSensorRegistered = true;
-                }
-            } catch (Throwable ignored) {
-            }
+            lightSensorDesired = true;
         }
+        LIGHT_SENSOR_EXECUTOR.execute(() -> {
+            synchronized (LIGHT_SENSOR_LOCK) {
+                if (!lightSensorDesired || lightSensorRegistered) {
+                    return;
+                }
+                try {
+                    SensorManager sm = (SensorManager) appContext.getSystemService(
+                            Context.SENSOR_SERVICE);
+                    if (sm == null) {
+                        return;
+                    }
+                    Sensor light = sm.getDefaultSensor(Sensor.TYPE_LIGHT);
+                    if (light == null) {
+                        return;
+                    }
+                    if (sm.registerListener(AMBIENT_LIGHT_LISTENER, light,
+                            SensorManager.SENSOR_DELAY_UI)) {
+                        lightSensorRegistered = true;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        });
     }
 
     static void stopAmbientLightSampling(Context context) {
+        final Context targetCtx;
         synchronized (LIGHT_SENSOR_LOCK) {
+            lightSensorDesired = false;
             if (!lightSensorRegistered) {
                 return;
             }
-            lightSensorRegistered = false;
-            Context ctx = context != null ? context : lastBridgeContext.get();
-            if (ctx == null) {
-                return;
-            }
-            try {
-                SensorManager sm = (SensorManager) ctx.getSystemService(Context.SENSOR_SERVICE);
-                if (sm != null) {
-                    sm.unregisterListener(AMBIENT_LIGHT_LISTENER);
-                }
-            } catch (Throwable ignored) {
-            }
+            targetCtx = context != null ? context : lastBridgeContext.get();
         }
+        if (targetCtx == null) {
+            synchronized (LIGHT_SENSOR_LOCK) {
+                lightSensorRegistered = false;
+            }
+            return;
+        }
+        LIGHT_SENSOR_EXECUTOR.execute(() -> {
+            synchronized (LIGHT_SENSOR_LOCK) {
+                if (lightSensorDesired || !lightSensorRegistered) {
+                    return;
+                }
+                lightSensorRegistered = false;
+                try {
+                    SensorManager sm = (SensorManager) targetCtx.getSystemService(
+                            Context.SENSOR_SERVICE);
+                    if (sm != null) {
+                        sm.unregisterListener(AMBIENT_LIGHT_LISTENER);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        });
     }
 
     private static float readFreshAmbientLux() {

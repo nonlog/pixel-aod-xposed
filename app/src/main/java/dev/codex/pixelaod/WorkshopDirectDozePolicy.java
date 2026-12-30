@@ -580,6 +580,39 @@ final class WorkshopDirectDozePolicy {
         return clamped + 0.01f < requestedAlpha;
     }
 
+    static final String PANORAMIC_REARM_AFTER_STOCK_SYNC_REASON =
+            "after-setDisplayStateByCurrentAodStyleType";
+    static final long SLEEP_NOTIFICATION_CACHE_FRESH_MILLIS = 1_500L;
+
+    static boolean shouldForceOpaqueBackgroundMaskOn2001DimmingEnd(
+            boolean moduleEnabled,
+            boolean customAodEnabled,
+            boolean maskSuppressedInSession,
+            int aodProcessType,
+            boolean interactive,
+            boolean proximityBlocked,
+            boolean nativeAodEligible,
+            boolean ambientDenied) {
+        return moduleEnabled && customAodEnabled && maskSuppressedInSession
+                && aodProcessType == PROCESS_TYPE_WORKSHOP_NORMAL
+                && !interactive && !proximityBlocked
+                && nativeAodEligible && !ambientDenied;
+    }
+
+    static boolean shouldSkipRedundantPanoramicChannelRearm(
+            boolean hardwareChannelArmed, String reason) {
+        return hardwareChannelArmed
+                && !PANORAMIC_REARM_AFTER_STOCK_SYNC_REASON.equals(reason);
+    }
+
+    static boolean shouldSkipRedundantSleepNotificationPoll(
+            boolean hasCachedNotifications, long lastSyncUptimeMs, long nowUptimeMs) {
+        if (!hasCachedNotifications || lastSyncUptimeMs <= 0L || nowUptimeMs < lastSyncUptimeMs) {
+            return false;
+        }
+        return (nowUptimeMs - lastSyncUptimeMs) < SLEEP_NOTIFICATION_CACHE_FRESH_MILLIS;
+    }
+
     private static int clampBrightness255(int level) {
         return Math.max(1, Math.min(255, level));
     }

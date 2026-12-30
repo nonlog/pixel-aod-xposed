@@ -652,4 +652,64 @@ public class WorkshopDirectDozePolicyTest {
         assertFalse(WorkshopDirectDozePolicy.isWorkshopFpTouchEffectivelyDown(
                 true, 1000L, null, 5000L));
     }
+
+    @Test
+    public void forcesOpaqueBackgroundMaskOnlyFor2001DesktopDimmingEnd() {
+        assertTrue(WorkshopDirectDozePolicy.shouldForceOpaqueBackgroundMaskOn2001DimmingEnd(
+                true, true, true,
+                WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_NORMAL,
+                false, false, true, false));
+        // Never force on 2002 lockscreen sleep (wallpaper dim animation owns background).
+        assertFalse(WorkshopDirectDozePolicy.shouldForceOpaqueBackgroundMaskOn2001DimmingEnd(
+                true, true, true,
+                WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_OFF_AFTER_DREAMING,
+                false, false, true, false));
+        // Never force when interactive, module disabled, mask not suppressed, or ambient denied.
+        assertFalse(WorkshopDirectDozePolicy.shouldForceOpaqueBackgroundMaskOn2001DimmingEnd(
+                true, true, true,
+                WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_NORMAL,
+                true, false, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldForceOpaqueBackgroundMaskOn2001DimmingEnd(
+                false, true, true,
+                WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_NORMAL,
+                false, false, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldForceOpaqueBackgroundMaskOn2001DimmingEnd(
+                true, true, false,
+                WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_NORMAL,
+                false, false, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldForceOpaqueBackgroundMaskOn2001DimmingEnd(
+                true, true, true,
+                WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_NORMAL,
+                false, true, true, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldForceOpaqueBackgroundMaskOn2001DimmingEnd(
+                true, true, true,
+                WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_NORMAL,
+                false, false, true, true));
+    }
+
+    @Test
+    public void skipsRedundantPanoramicRearmExceptAfterStockStyleSync() {
+        assertFalse(WorkshopDirectDozePolicy.shouldSkipRedundantPanoramicChannelRearm(
+                false, "going-to-sleep"));
+        assertTrue(WorkshopDirectDozePolicy.shouldSkipRedundantPanoramicChannelRearm(
+                true, "going-to-sleep"));
+        assertTrue(WorkshopDirectDozePolicy.shouldSkipRedundantPanoramicChannelRearm(
+                true, "mask-off-suppressed"));
+        assertFalse(WorkshopDirectDozePolicy.shouldSkipRedundantPanoramicChannelRearm(
+                true, WorkshopDirectDozePolicy.PANORAMIC_REARM_AFTER_STOCK_SYNC_REASON));
+    }
+
+    @Test
+    public void skipsRedundantSleepNotificationPollWithinFreshCacheWindow() {
+        assertFalse(WorkshopDirectDozePolicy.shouldSkipRedundantSleepNotificationPoll(
+                false, 1000L, 1200L));
+        assertFalse(WorkshopDirectDozePolicy.shouldSkipRedundantSleepNotificationPoll(
+                true, 0L, 1200L));
+        assertTrue(WorkshopDirectDozePolicy.shouldSkipRedundantSleepNotificationPoll(
+                true, 1000L, 1000L));
+        assertTrue(WorkshopDirectDozePolicy.shouldSkipRedundantSleepNotificationPoll(
+                true, 1000L, 2499L));
+        assertFalse(WorkshopDirectDozePolicy.shouldSkipRedundantSleepNotificationPoll(
+                true, 1000L, 2500L));
+    }
 }

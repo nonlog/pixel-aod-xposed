@@ -167,6 +167,9 @@ final class PixelAodHook {
             "com.oplus.systemui.aod.display.AODDisplayUtil";
     private static final String OPLUS_AOD_MASK_ANIM_CONTROLLER =
             "com.oplus.systemui.aod.anim.OplusAODMaskAnimController";
+    private static final String OPLUS_KGD_MASK_INTERACTOR =
+            "com.oplus.systemui.keyguard.ui.interactor.OplusKgdMaskInteractor";
+    private static final String OPLUS_BACKGROUND_MASK_ID_NAME = "oplus_background_mask";
     private static final String OPLUS_SMOOTH_TRANSITION_CONTROLLER =
             "com.oplus.systemui.aod.display.SmoothTransitionController";
     private static final String OPLUS_BASE_FP_CONTROL =
@@ -337,6 +340,8 @@ final class PixelAodHook {
             new WeakReference<>(null);
     private static volatile boolean lockscreenStackHiddenForAod;
     private static volatile long lastWakeFromDozeUptimeMs = -1L;
+    private static volatile long lastNotificationListenerSyncUptimeMs;
+    private static volatile int cachedOplusBackgroundMaskResId = -1;
 
     private PixelAodHook() {
     }
@@ -1647,6 +1652,7 @@ final class PixelAodHook {
                     }
                 }
             }
+            lastNotificationListenerSyncUptimeMs = SystemClock.uptimeMillis();
             PixelAodClockView.setActiveNotifications(notifications, source);
             PixelAodClockView.setMediaNotificationCandidates(notifications, source);
             PixelAodLog.log("captured active notifications from " + source
@@ -1665,6 +1671,7 @@ final class PixelAodHook {
                 NOTIFICATION_CACHE.put(sbn.getKey(), sbn);
                 cacheSize = NOTIFICATION_CACHE.size();
             }
+            lastNotificationListenerSyncUptimeMs = SystemClock.uptimeMillis();
             scheduleCachedNotificationSnapshotRefresh(source);
             PixelAodLog.log("cached notification from " + source
                     + " pkg=" + sbn.getPackageName()
@@ -2357,7 +2364,18 @@ final class PixelAodHook {
             // preserving the stable transition timing instead of pre-empting it.
             MAIN.post(() -> {
                 PixelAodClockView.beginVendorAmbientSession(source);
-                refreshNotificationsFromLastListener(source);
+                boolean hasCached;
+                synchronized (NOTIFICATION_CACHE) {
+                    hasCached = !NOTIFICATION_CACHE.isEmpty();
+                }
+                if (WorkshopDirectDozePolicy.shouldSkipRedundantSleepNotificationPoll(
+                        hasCached, lastNotificationListenerSyncUptimeMs,
+                        SystemClock.uptimeMillis())) {
+                    MAIN.postDelayed(() -> refreshNotificationsFromLastListener(
+                            source + "#deferred"), 180L);
+                } else {
+                    refreshNotificationsFromLastListener(source);
+                }
                 PixelAodClockView.setAodActive(true, source);
                 LockscreenStackAodTransitionController.onAodDreamStarted(
                         resolveLockscreenNotificationStack(), source);
@@ -3779,12 +3797,7 @@ final class PixelAodHook {
         try {
             ModernHookBridge.hookBefore(listenerClass, "onMaskDimmingInAnimationEnd", param -> {
                 Context context = systemUiContext;
-                if (context == null || !isWorkshopMaskSuppressedInSession()
-                        || !PanoramicAodHardwareBridge.isHardwareChannelArmed()) {
-                    return;
-                }
-                int sessionGen = workshopSessionGeneration;
-                if (workshopDozeBrightnessPreAppliedSessionGen == sessionGen) {
+                if (context == null || !isWorkshopMaskSuppressedInSession()) {
                     return;
                 }
                 boolean moduleEnabled = PixelAodSettings.getBoolean(
@@ -3800,6 +3813,18 @@ final class PixelAodHook {
                         nativeAod.configuredEligible && nativeAod.scheduleWindowEligible;
                 boolean ambientDenied =
                         PixelAodRuntimeState.vendorAmbientSuppressionSnapshot().baseAodDenied();
+                if (WorkshopDirectDozePolicy.shouldForceOpaqueBackgroundMaskOn2001DimmingEnd(
+                        moduleEnabled, customAodEnabled, true, processType,
+                        interactive, proximityBlocked, nativeAodEligible, ambientDenied)) {
+                    enforceOpaqueBackgroundMaskFor2001DimmingEnd(context, "mask-dimming-in-end");
+                }
+                if (!PanoramicAodHardwareBridge.isHardwareChannelArmed()) {
+                    return;
+                }
+                int sessionGen = workshopSessionGeneration;
+                if (workshopDozeBrightnessPreAppliedSessionGen == sessionGen) {
+                    return;
+                }
                 if (!WorkshopDirectDozePolicy.shouldHoldCurrentBrightnessDuringDesktopDimming(
                         moduleEnabled, customAodEnabled, true, processType,
                         interactive, proximityBlocked, nativeAodEligible, ambientDenied)) {
@@ -3818,6 +3843,41 @@ final class PixelAodHook {
             PixelAodLog.log("failed to hook OPlus AOD mask dimming-in end listener="
                     + listenerClass.getName(), t);
         }
+    }
+
+    private static boolean enforceOpaqueBackgroundMaskFor2001DimmingEnd(
+            Context context, String reason) {
+        ViewGroup shadeHost = lastShadeHost.get();
+        if (shadeHost == null || context == null) {
+            return false;
+        }
+        int resId = cachedOplusBackgroundMaskResId;
+        if (resId < 0) {
+            resId = context.getResources().getIdentifier(
+                    OPLUS_BACKGROUND_MASK_ID_NAME, "id", SYSTEMUI_PACKAGE);
+            cachedOplusBackgroundMaskResId = resId;
+        }
+        if (resId == 0) {
+            return false;
+        }
+        View maskView = shadeHost.findViewById(resId);
+        if (maskView == null) {
+            return false;
+        }
+        boolean changed = false;
+        if (maskView.getVisibility() != View.VISIBLE) {
+            maskView.setVisibility(View.VISIBLE);
+            changed = true;
+        }
+        if (maskView.getAlpha() < 0.999f) {
+            maskView.setAlpha(1.0f);
+            changed = true;
+        }
+        if (changed) {
+            PixelAodLog.i("enforced opaque oplus_background_mask for 2001 dimming handoff"
+                    + " reason=" + reason);
+        }
+        return changed;
     }
 
     private static int readOplusDeviceDisplayState(Class<?> displayUtilClass, Context context,
@@ -4972,9 +5032,48 @@ final class PixelAodHook {
             PixelAodLog.log(
                     "failed to hook NotificationStackScrollLayoutExtImpl ambient visibility", t);
         }
+        boolean kgdMaskSyncHooked = false;
+        try {
+            Class<?> kgdMaskInteractorClass = ModernHookBridge.findClass(
+                    OPLUS_KGD_MASK_INTERACTOR, classLoader);
+            ModernHookBridge.hookAfter(kgdMaskInteractorClass,
+                    "syncOpaqueBackgroundMaskIfWorkshopAod", param -> {
+                Context context = systemUiContext;
+                if (context == null || !isWorkshopMaskSuppressedInSession()) {
+                    return;
+                }
+                boolean moduleEnabled = PixelAodSettings.getBoolean(
+                        context, PixelAodSettings.KEY_MODULE_ENABLED, true);
+                boolean customAodEnabled = PixelAodSettings.getBoolean(
+                        context, PixelAodSettings.KEY_CUSTOM_AOD, true);
+                int processType = readOplusAodProcessType(resolvedDisplayUtilClass, context);
+                boolean interactive = PixelAodClockView.isDeviceInteractive(context);
+                boolean proximityBlocked = PixelAodClockView.isPocketGuardActive();
+                NativeAodAvailabilityAdapter.Decision nativeAod =
+                        NativeAodAvailabilityAdapter.read(context, true);
+                boolean nativeAodEligible =
+                        nativeAod.configuredEligible && nativeAod.scheduleWindowEligible;
+                boolean ambientDenied =
+                        PixelAodRuntimeState.vendorAmbientSuppressionSnapshot().baseAodDenied();
+                if (WorkshopDirectDozePolicy.shouldForceOpaqueBackgroundMaskOn2001DimmingEnd(
+                        moduleEnabled, customAodEnabled, true, processType,
+                        interactive, proximityBlocked, nativeAodEligible, ambientDenied)) {
+                    String syncReason = (param.args != null && param.args.length > 0
+                            && param.args[0] instanceof String)
+                            ? (String) param.args[0] : "sync";
+                    enforceOpaqueBackgroundMaskFor2001DimmingEnd(
+                            context, "kgd-mask-sync:" + syncReason);
+                }
+            }, String.class);
+            kgdMaskSyncHooked = true;
+        } catch (Throwable t) {
+            PixelAodLog.log("failed to hook OplusKgdMaskInteractor#syncOpaqueBackgroundMaskIfWorkshopAod",
+                    t);
+        }
         workshopMaskHookInstalled = maskHooked;
         workshopForceOffHookInstalled = forceOffHooked;
         PixelAodLog.i("installed OPlus Workshop direct DOZE hooks maskHooked=" + maskHooked
+                + " kgdMaskSyncHooked=" + kgdMaskSyncHooked
                 + " forceOffHooked=" + forceOffHooked
                 + " transitHooked=" + transitHooked
                 + " smtHoldHooked=" + smtHoldHooked
@@ -6745,9 +6844,11 @@ final class PixelAodHook {
                         + " trace=" + PixelAodClockView.currentAodTraceId());
                 return;
             }
-            hideStockClockViews(stockHost);
-            hideStockKeyguardClockViews(highestParentGroup(stockHost));
-            adjustPluginStatusViews(context, stockHost);
+            if (stockHost.getChildCount() > 0) {
+                hideStockClockViews(stockHost);
+                hideStockKeyguardClockViews(highestParentGroup(stockHost));
+                adjustPluginStatusViews(context, stockHost);
+            }
             PixelAodLog.log("suppressed known stock AOD before Dream source=" + source
                     + " stockHost=" + hostSummary(stockHost)
                     + " trace=" + PixelAodClockView.currentAodTraceId()
