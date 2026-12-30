@@ -8,6 +8,8 @@ import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 /** Locks down the complete semantic input handed to the Pixel host before its five-icon cap. */
 public final class PixelClockSemanticAdapterTest {
@@ -23,5 +25,19 @@ public final class PixelClockSemanticAdapterTest {
 
         assertEquals(8, snapshot.notificationIcons.size());
         assertEquals(8, snapshot.content.notificationIconCount());
+        assertTrue(snapshot.notificationIconsIncluded);
+    }
+
+    @Test
+    public void snapshotCanSkipNotificationIconsForInteractiveWakeRenders() {
+        PixelClockSemanticAdapter.Snapshot skipped = new PixelClockSemanticAdapter.Snapshot(
+                Arrays.asList(),
+                PixelClockSemanticAdapter.MediaData.empty(),
+                PixelAodLiveUpdatePolicy.LiveUpdateData.empty(),
+                PixelClockPresentationModel.AodContent.none(),
+                false);
+
+        assertFalse(skipped.notificationIconsIncluded);
+        assertEquals(0, skipped.notificationIcons.size());
     }
 }

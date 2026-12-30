@@ -24,6 +24,7 @@ final class PixelAodLog {
             "filtered AOD notification",
             "kept AOD notification",
             "blocked lockscreen policy override",
+            "correcting OOS lockscreen notification visibility",
             "forcing lockscreen silent-notification hide",
             "forcing lockscreen low-importance notification hide",
             "ClockPlugin lockscreen size",
@@ -138,6 +139,7 @@ final class PixelAodLog {
                 || key.startsWith("filtered AOD notification")
                 || key.startsWith("kept AOD notification")
                 || key.startsWith("blocked lockscreen policy override")
+                || key.startsWith("correcting OOS lockscreen notification visibility")
                 || key.startsWith("forcing lockscreen silent-notification hide")
                 || key.startsWith("forcing lockscreen low-importance notification hide")
                 || key.startsWith("ClockPlugin lockscreen size")

@@ -202,16 +202,31 @@ final class PixelClockPluginHostController {
 
     static void refreshAll(String source) {
         runOnMain(() -> {
+            PixelClockSemanticAdapter.Snapshot interactiveSemantic = null;
+            PixelClockSemanticAdapter.Snapshot dozingSemantic = null;
             for (HostRecord record : snapshotRecords()) {
                 if (record == null || record.host.getParent() != record.root) {
                     continue;
                 }
                 record.host.refreshStyleFromSettings(source + "#style-refresh");
                 record.host.onTimeTick(source + "#data-refresh");
-                PixelClockSemanticAdapter.Snapshot semantic =
-                        PixelClockSemanticAdapter.snapshot(record.root.getContext());
+                boolean dozing = record.host.presentation().dozing();
+                PixelClockSemanticAdapter.Snapshot semantic;
+                if (dozing) {
+                    if (dozingSemantic == null) {
+                        dozingSemantic = PixelClockSemanticAdapter.snapshot(
+                                record.root.getContext(), true);
+                    }
+                    semantic = dozingSemantic;
+                } else {
+                    if (interactiveSemantic == null) {
+                        interactiveSemantic = PixelClockSemanticAdapter.snapshot(
+                                record.root.getContext(), false);
+                    }
+                    semantic = interactiveSemantic;
+                }
                 applySemanticData(record, semantic, source + "#semantic-only");
-                if (semantic != null && record.host.presentation().dozing()) {
+                if (semantic != null && dozing) {
                     PixelClockPresentationModel.AodContent currentContent =
                             record.host.presentation().content();
                     if (PixelClockAodTransitionPolicy.shouldRetargetLiveContent(
@@ -1396,7 +1411,13 @@ final class PixelClockPluginHostController {
                     + " source=" + source);
         }
 
-        PixelClockSemanticAdapter.Snapshot semantic = PixelClockSemanticAdapter.snapshot(context);
+        boolean needAodNotificationIcons = record.nonLockscreenAodPrearmed
+                || (renderState.uiState != null
+                && (renderState.uiState == PixelClockPluginPresentationMapper.UI_STATE_AOD
+                || renderState.uiState
+                == PixelClockPluginPresentationMapper.UI_STATE_PANORAMIC_AOD));
+        PixelClockSemanticAdapter.Snapshot semantic = PixelClockSemanticAdapter.snapshot(
+                context, needAodNotificationIcons);
         applySemanticData(record, semantic, source + "#semantic", false);
         PixelClockPresentationModel.AodContent content = semantic != null
                 ? semantic.content : DEFAULT_AOD_CONTENT;
@@ -1580,7 +1601,9 @@ final class PixelClockPluginHostController {
             return;
         }
         record.host.refreshInformationFromExistingAdapters(source, refreshContextual);
-        record.host.setNotificationIcons(semantic.notificationIcons);
+        if (semantic.notificationIconsIncluded) {
+            record.host.setNotificationIcons(semantic.notificationIcons);
+        }
         record.host.setMediaData(semantic.media.title, semantic.media.artist,
                 semantic.media.appIcon);
         record.host.setLiveUpdate(semantic.liveUpdate);
@@ -1589,6 +1612,7 @@ final class PixelClockPluginHostController {
                 + " hostGeneration=" + record.generation
                 + " contentKind=" + semantic.content.kind()
                 + " iconCount=" + semantic.notificationIcons.size()
+                + " iconsIncluded=" + semantic.notificationIconsIncluded
                 + " mediaPresent=" + semantic.media.present
                 + " source=" + source);
     }

@@ -20,8 +20,31 @@ import android.view.View;
 final class PixelUdfpsPostShadeRecoveryPolicy {
     static final int STATUS_BAR_STATE_KEYGUARD = 1;
     static final float COLLAPSED_EXPANSION_EPSILON = 0.01f;
+    static final String FP_LAYER_NAME = "OnScreenFingerprintIcon";
+    static final String FPP_LAYER_NAME = "OnScreenFingerprintPressedIcon";
 
     private PixelUdfpsPostShadeRecoveryPolicy() {
+    }
+
+    static boolean isUdfpsRapidUnlockLayer(String layerName) {
+        return FP_LAYER_NAME.equals(layerName) || FPP_LAYER_NAME.equals(layerName);
+    }
+
+    static String rapidUnlockComposedFieldName(String layerName) {
+        if (FP_LAYER_NAME.equals(layerName)) {
+            return "fpComposed";
+        }
+        if (FPP_LAYER_NAME.equals(layerName)) {
+            return "fppComposed";
+        }
+        return null;
+    }
+
+    static boolean shouldResyncDroppedRapidUnlockShow(
+            String layerName,
+            boolean wantVisible,
+            boolean surfaceValid) {
+        return isUdfpsRapidUnlockLayer(layerName) && wantVisible && !surfaceValid;
     }
 
     static boolean isRestingInteractiveKeyguard(
@@ -79,10 +102,31 @@ final class PixelUdfpsPostShadeRecoveryPolicy {
         return hasPressedIcon && pressedIconVisibility != View.VISIBLE;
     }
 
+    static boolean shouldEnsureRestingSurfaceVisibility(
+            boolean restingInteractiveKeyguard,
+            boolean fingerprintDetectionRunning,
+            boolean fpClientStopped,
+            int viewVisibility,
+            boolean rapidUnlockLayerComposed) {
+        return restingInteractiveKeyguard
+                && fingerprintDetectionRunning
+                && !fpClientStopped
+                && viewVisibility == View.VISIBLE
+                && rapidUnlockLayerComposed;
+    }
+
+    static boolean shouldResyncSurfaceVisibility(
+            boolean viewVisible,
+            boolean surfaceValid,
+            boolean rapidUnlockLayerComposed) {
+        return viewVisible && surfaceValid && rapidUnlockLayerComposed;
+    }
+
     static boolean shouldResyncPrimarySurfaceVisibility(
             boolean primaryIconVisible,
             boolean surfaceValid,
             boolean rapidUnlockFpComposed) {
-        return primaryIconVisible && surfaceValid && rapidUnlockFpComposed;
+        return shouldResyncSurfaceVisibility(
+                primaryIconVisible, surfaceValid, rapidUnlockFpComposed);
     }
 }

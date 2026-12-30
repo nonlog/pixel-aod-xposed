@@ -86,8 +86,14 @@ final class PixelClockSemanticAdapter {
     }
 
     static Snapshot snapshot(Context context) {
+        return snapshot(context, true);
+    }
+
+    static Snapshot snapshot(Context context, boolean includeNotificationIcons) {
         Context effectiveContext = context != null ? context : applicationContext;
-        List<Drawable> icons = PixelAodContentState.currentPixelNotificationIcons(effectiveContext);
+        List<Drawable> icons = includeNotificationIcons
+                ? PixelAodContentState.currentPixelNotificationIcons(effectiveContext)
+                : Collections.emptyList();
         PixelAodLiveUpdatePolicy.LiveUpdateData liveUpdate =
                 PixelAodContentState.currentPixelLiveUpdate(effectiveContext);
         MediaData media;
@@ -97,7 +103,7 @@ final class PixelClockSemanticAdapter {
         PixelClockPresentationModel.AodContent content =
                 PixelClockAodContentPolicy.fromSemanticState(
                         media.present, icons.size(), liveUpdate.hasDisplayableText());
-        return new Snapshot(icons, media, liveUpdate, content);
+        return new Snapshot(icons, media, liveUpdate, content, includeNotificationIcons);
     }
 
     private static void refreshControllers() {
@@ -309,21 +315,31 @@ final class PixelClockSemanticAdapter {
 
     static final class Snapshot {
         final List<Drawable> notificationIcons;
+        final boolean notificationIconsIncluded;
         final MediaData media;
         final PixelAodLiveUpdatePolicy.LiveUpdateData liveUpdate;
         final PixelClockPresentationModel.AodContent content;
 
         Snapshot(List<Drawable> notificationIcons, MediaData media,
                 PixelClockPresentationModel.AodContent content) {
-            this(notificationIcons, media, PixelAodLiveUpdatePolicy.LiveUpdateData.empty(), content);
+            this(notificationIcons, media, PixelAodLiveUpdatePolicy.LiveUpdateData.empty(),
+                    content, true);
         }
 
         Snapshot(List<Drawable> notificationIcons, MediaData media,
                 PixelAodLiveUpdatePolicy.LiveUpdateData liveUpdate,
                 PixelClockPresentationModel.AodContent content) {
+            this(notificationIcons, media, liveUpdate, content, true);
+        }
+
+        Snapshot(List<Drawable> notificationIcons, MediaData media,
+                PixelAodLiveUpdatePolicy.LiveUpdateData liveUpdate,
+                PixelClockPresentationModel.AodContent content,
+                boolean notificationIconsIncluded) {
             this.notificationIcons = notificationIcons == null
                     ? Collections.emptyList() : Collections.unmodifiableList(
                     new ArrayList<>(notificationIcons));
+            this.notificationIconsIncluded = notificationIconsIncluded;
             this.media = media == null ? MediaData.empty() : media;
             this.liveUpdate = liveUpdate == null
                     ? PixelAodLiveUpdatePolicy.LiveUpdateData.empty() : liveUpdate;

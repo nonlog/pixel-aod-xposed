@@ -43,6 +43,15 @@ public final class PixelAodDebugLogGateTest {
     }
 
     @Test
+    public void lockscreenNotificationVisibilityCorrectionUsesHundredMillisecondHotPrefixThrottle() {
+        String key = PixelAodLog.debugKey(
+                "correcting OOS lockscreen notification visibility pkg=test key=1");
+
+        assertEquals("correcting OOS lockscreen notification visibility", key);
+        assertEquals(100L, PixelAodLog.minimumIntervalMillis(key));
+    }
+
+    @Test
     public void disabledDebugLoggingDoesNotBuildLazyMessages() {
         AtomicInteger builds = new AtomicInteger();
         PixelAodLog.setDebugEnabled(false);

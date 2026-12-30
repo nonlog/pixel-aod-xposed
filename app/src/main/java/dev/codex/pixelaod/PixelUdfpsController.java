@@ -63,6 +63,12 @@ final class PixelUdfpsController {
             "com.oplus.systemui.biometrics.finger.KeyguardFpUnlockHelper$stateListener$1";
     private static final String RAPID_UNLOCK_UTILS_CLASS =
             "com.oplus.keyguard.utils.KeyguardRapidUnlockUtils";
+    private static final String RAPID_UNLOCK_UTILS_COMPANION_CLASS =
+            "com.oplus.keyguard.utils.KeyguardRapidUnlockUtils$Companion";
+    private static final String FP_LAYER_NAME =
+            PixelUdfpsPostShadeRecoveryPolicy.FP_LAYER_NAME;
+    private static final String FPP_LAYER_NAME =
+            PixelUdfpsPostShadeRecoveryPolicy.FPP_LAYER_NAME;
     private static final String ICON_CLASS =
             "com.oplus.systemui.biometrics.finger.udfps.OnScreenFingerprintIcon";
     private static final String PRESSED_ICON_CLASS =
@@ -167,7 +173,7 @@ final class PixelUdfpsController {
             new WeakHashMap<>();
     private static final Map<ImageView, Integer> HDR_SURFACE_RETRY_ATTEMPTS = new WeakHashMap<>();
     private static final Map<ImageView, Runnable> HDR_SURFACE_RETRY_RUNNABLES = new WeakHashMap<>();
-    private static final Map<ImageView, Runnable> PRIMARY_SURFACE_RESYNC_RUNNABLES =
+    private static final Map<View, Runnable> SURFACE_SHOW_RESYNC_RUNNABLES =
             new WeakHashMap<>();
     private static final Map<Object, String> LAST_PRESSED_CARRIER_LOGS = new WeakHashMap<>();
     private static final Map<ImageView, PixelUdfpsDimmedIconOverlay> DIMMED_OVERLAYS = new WeakHashMap<>();
@@ -378,12 +384,12 @@ final class PixelUdfpsController {
                     }
                     ImageView icon = (ImageView) param.thisObject;
                     if (icon.getVisibility() != View.VISIBLE) {
-                        cancelPrimaryIconSurfaceResync(icon);
+                        cancelUdfpsSurfaceShowResync(icon);
                         hideDimmedIconOverlay(icon);
                     } else {
                         recordObservedUdfpsIconBounds(icon);
-                        schedulePrimaryIconSurfaceResync(
-                                icon, "OnScreenFingerprintIcon#setVisibility");
+                        scheduleUdfpsSurfaceShowResync(
+                                icon, FP_LAYER_NAME, "OnScreenFingerprintIcon#setVisibility");
                         Object uiMech = lastUiMech.get();
                         if (uiMech != null && isReplacementEnabled(icon.getContext())) {
                             requestVisualState(icon.getContext(), uiMech,
@@ -1721,7 +1727,14 @@ final class PixelUdfpsController {
                     return;
                 }
             }
+            boolean ensureSurfaceShown = pressedIcon.getVisibility() == View.VISIBLE
+                    && (active || force || previous == null)
+                    && readRapidUnlockLayerComposed(
+                            pressedIcon.getClass().getClassLoader(), FPP_LAYER_NAME);
             try (SurfaceControl.Transaction transaction = new SurfaceControl.Transaction()) {
+                if (ensureSurfaceShown) {
+                    transaction.setVisibility(surface, true);
+                }
                 transaction.setDesiredHdrHeadroom(surface, headroom);
                 transaction.setExtendedRangeBrightness(surface, active ? 7f : 1f, headroom);
                 transaction.apply();
@@ -1796,94 +1809,155 @@ final class PixelUdfpsController {
         }
     }
 
-    private static void schedulePrimaryIconSurfaceResync(ImageView icon, String source) {
-        if (android.os.Build.VERSION.SDK_INT < 29 || icon == null) {
+    private static SurfaceControl extractValidSurfaceControl(View view) {
+        if (android.os.Build.VERSION.SDK_INT < 29 || view == null) {
+            return null;
+        }
+        try {
+            Object root = ModernHookBridge.callMethod(view, "getViewRootImpl");
+            Object raw = root != null
+                    ? ModernHookBridge.callMethod(root, "getSurfaceControl")
+                    : null;
+            if (raw instanceof SurfaceControl && ((SurfaceControl) raw).isValid()) {
+                return (SurfaceControl) raw;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static void scheduleUdfpsSurfaceShowResync(View view, String layerName, String source) {
+        if (android.os.Build.VERSION.SDK_INT < 29 || view == null
+                || !PixelUdfpsPostShadeRecoveryPolicy.isUdfpsRapidUnlockLayer(layerName)) {
             return;
         }
-        cancelPrimaryIconSurfaceResync(icon);
+        cancelUdfpsSurfaceShowResync(view);
         final int[] attempts = { 0 };
-        Runnable[] holder = new Runnable[1];
+        final Runnable[] holder = new Runnable[1];
         Runnable task = () -> {
             if (android.os.Build.VERSION.SDK_INT < 29) {
                 return;
             }
-            synchronized (PRIMARY_SURFACE_RESYNC_RUNNABLES) {
-                if (PRIMARY_SURFACE_RESYNC_RUNNABLES.get(icon) != holder[0]) {
+            synchronized (SURFACE_SHOW_RESYNC_RUNNABLES) {
+                if (SURFACE_SHOW_RESYNC_RUNNABLES.get(view) != holder[0]) {
                     return;
                 }
             }
-            if (!icon.isAttachedToWindow() || icon.getVisibility() != View.VISIBLE) {
-                cancelPrimaryIconSurfaceResync(icon);
+            if (!view.isAttachedToWindow()) {
+                cancelUdfpsSurfaceShowResync(view);
                 return;
             }
-            SurfaceControl surface = null;
-            try {
-                Object root = ModernHookBridge.callMethod(icon, "getViewRootImpl");
-                Object raw = root != null
-                        ? ModernHookBridge.callMethod(root, "getSurfaceControl")
-                        : null;
-                if (raw instanceof SurfaceControl && ((SurfaceControl) raw).isValid()) {
-                    surface = (SurfaceControl) raw;
-                }
-            } catch (Throwable ignored) {
+            boolean composed = readRapidUnlockLayerComposed(
+                    view.getClass().getClassLoader(), layerName);
+            if (!composed) {
+                cancelUdfpsSurfaceShowResync(view);
+                return;
             }
+            boolean viewVisible = view.getVisibility() == View.VISIBLE;
+            SurfaceControl surface = viewVisible ? extractValidSurfaceControl(view) : null;
             if (surface == null) {
                 attempts[0]++;
-                if (attempts[0] < 10) {
-                    icon.postOnAnimation(holder[0]);
+                // Allow up to 3 frames while fpIconShow(4) transitions view GONE -> VISIBLE,
+                // and up to 15 frames (~125ms at 120Hz) for WindowManager to recreate the surface.
+                int maxAttempts = viewVisible ? 15 : 3;
+                if (attempts[0] < maxAttempts) {
+                    postSurfaceResyncStep(view, holder[0], viewVisible);
                 } else {
-                    cancelPrimaryIconSurfaceResync(icon);
+                    cancelUdfpsSurfaceShowResync(view);
                 }
                 return;
             }
-            cancelPrimaryIconSurfaceResync(icon);
-            boolean fpComposed = readRapidUnlockFpComposed(icon.getClass().getClassLoader());
-            if (PixelUdfpsPostShadeRecoveryPolicy.shouldResyncPrimarySurfaceVisibility(
-                    icon.getVisibility() == View.VISIBLE, true, fpComposed)) {
-                applyPrimaryIconSurfaceShow(surface, source);
+            cancelUdfpsSurfaceShowResync(view);
+            if (PixelUdfpsPostShadeRecoveryPolicy.shouldResyncSurfaceVisibility(
+                    viewVisible, true, composed)) {
+                applyUdfpsSurfaceShow(surface, layerName, source, attempts[0]);
             }
         };
         holder[0] = task;
-        synchronized (PRIMARY_SURFACE_RESYNC_RUNNABLES) {
-            PRIMARY_SURFACE_RESYNC_RUNNABLES.put(icon, task);
+        synchronized (SURFACE_SHOW_RESYNC_RUNNABLES) {
+            SURFACE_SHOW_RESYNC_RUNNABLES.put(view, task);
         }
-        icon.postOnAnimation(task);
+        postSurfaceResyncStep(view, task, view.getVisibility() == View.VISIBLE);
     }
 
-    private static void applyPrimaryIconSurfaceShow(SurfaceControl surface, String source) {
+    private static void postSurfaceResyncStep(View view, Runnable task, boolean viewVisible) {
+        if (viewVisible && view.isAttachedToWindow()) {
+            view.postOnAnimation(task);
+            return;
+        }
+        Handler handler = view.getHandler();
+        if (handler != null) {
+            handler.postDelayed(task, 16L);
+        } else {
+            view.postDelayed(task, 16L);
+        }
+    }
+
+    private static void ensureUdfpsSurfaceShownNow(View view, String layerName, String source) {
+        if (android.os.Build.VERSION.SDK_INT < 29 || view == null
+                || !view.isAttachedToWindow() || view.getVisibility() != View.VISIBLE
+                || !PixelUdfpsPostShadeRecoveryPolicy.isUdfpsRapidUnlockLayer(layerName)) {
+            return;
+        }
+        boolean composed = readRapidUnlockLayerComposed(
+                view.getClass().getClassLoader(), layerName);
+        if (!composed) {
+            return;
+        }
+        SurfaceControl surface = extractValidSurfaceControl(view);
+        if (surface != null) {
+            applyUdfpsSurfaceShow(surface, layerName, source, 0);
+        } else {
+            scheduleUdfpsSurfaceShowResync(view, layerName, source);
+        }
+    }
+
+    private static void applyUdfpsSurfaceShow(SurfaceControl surface, String layerName,
+            String source, int attempts) {
         if (android.os.Build.VERSION.SDK_INT < 29 || surface == null || !surface.isValid()) {
             return;
         }
         try (SurfaceControl.Transaction tx = new SurfaceControl.Transaction()) {
-            tx.setAlpha(surface, 1f);
             tx.setVisibility(surface, true);
             tx.apply();
+            PixelAodLog.log("pixel-udfps-surface-show-" + layerName, () ->
+                    "Pixel UDFPS ensured SurfaceControl visible layer=" + layerName
+                            + " attempts=" + attempts
+                            + " source=" + source);
         } catch (Throwable t) {
-            PixelAodLog.log("Pixel UDFPS primary surface show resync failed source="
-                    + source, t);
+            PixelAodLog.log("Pixel UDFPS surface show resync failed layer=" + layerName
+                    + " source=" + source, t);
         }
     }
 
-    private static void cancelPrimaryIconSurfaceResync(ImageView icon) {
-        if (icon == null) {
+    private static void cancelUdfpsSurfaceShowResync(View view) {
+        if (view == null) {
             return;
         }
         Runnable pending;
-        synchronized (PRIMARY_SURFACE_RESYNC_RUNNABLES) {
-            pending = PRIMARY_SURFACE_RESYNC_RUNNABLES.remove(icon);
+        synchronized (SURFACE_SHOW_RESYNC_RUNNABLES) {
+            pending = SURFACE_SHOW_RESYNC_RUNNABLES.remove(view);
         }
         if (pending != null) {
-            icon.removeCallbacks(pending);
+            view.removeCallbacks(pending);
+            Handler handler = view.getHandler();
+            if (handler != null) {
+                handler.removeCallbacks(pending);
+            }
         }
     }
 
-    private static boolean readRapidUnlockFpComposed(ClassLoader classLoader) {
+    private static boolean readRapidUnlockLayerComposed(ClassLoader classLoader, String layerName) {
+        String fieldName = PixelUdfpsPostShadeRecoveryPolicy.rapidUnlockComposedFieldName(layerName);
+        if (fieldName == null) {
+            return false;
+        }
         if (classLoader == null) {
             return true;
         }
         try {
             Class<?> rapidClass = ModernHookBridge.findClass(RAPID_UNLOCK_UTILS_CLASS, classLoader);
-            Field field = rapidClass.getDeclaredField("fpComposed");
+            Field field = rapidClass.getDeclaredField(fieldName);
             field.setAccessible(true);
             Object val = field.get(null);
             return !(val instanceof Boolean) || (Boolean) val;
@@ -2033,6 +2107,49 @@ final class PixelUdfpsController {
             }
         } catch (Throwable ignored) {
         }
+
+        try {
+            Class<?> rapidCompanionClass = ModernHookBridge.findClass(
+                    RAPID_UNLOCK_UTILS_COMPANION_CLASS, classLoader);
+            for (Method method : rapidCompanionClass.getDeclaredMethods()) {
+                if (Modifier.isAbstract(method.getModifiers())
+                        || !"setVisibilityBySurfaceControl".equals(method.getName())) {
+                    continue;
+                }
+                method.setAccessible(true);
+                ModernHookBridge.hookAfter(method, param -> {
+                    if (param.args == null || param.args.length < 3
+                            || !(param.args[0] instanceof View)
+                            || !(param.args[1] instanceof Boolean)
+                            || !(param.args[2] instanceof String)) {
+                        return;
+                    }
+                    View targetView = (View) param.args[0];
+                    boolean wantVisible = (Boolean) param.args[1];
+                    String layerName = (String) param.args[2];
+                    if (!PixelUdfpsPostShadeRecoveryPolicy.isUdfpsRapidUnlockLayer(layerName)) {
+                        return;
+                    }
+                    if (!wantVisible) {
+                        cancelUdfpsSurfaceShowResync(targetView);
+                        return;
+                    }
+                    boolean surfaceValid = extractValidSurfaceControl(targetView) != null;
+                    if (PixelUdfpsPostShadeRecoveryPolicy.shouldResyncDroppedRapidUnlockShow(
+                            layerName, true, surfaceValid)) {
+                        PixelAodLog.i("Pixel UDFPS caught dropped rapid-unlock show layer="
+                                + layerName + " vis=" + targetView.getVisibility());
+                        scheduleUdfpsSurfaceShowResync(
+                                targetView,
+                                layerName,
+                                "KeyguardRapidUnlockUtils#setVisibilityBySurfaceControl");
+                    }
+                });
+                count++;
+            }
+        } catch (Throwable t) {
+            PixelAodLog.log("failed to hook KeyguardRapidUnlockUtils SurfaceControl visibility", t);
+        }
         return count;
     }
 
@@ -2135,9 +2252,20 @@ final class PixelUdfpsController {
         ImageView pressedIcon = findPressedIcon(uiMech);
         int fpVis = fpIcon != null ? fpIcon.getVisibility() : View.GONE;
         int pressedVis = pressedIcon != null ? pressedIcon.getVisibility() : View.GONE;
-        if (!PixelUdfpsPostShadeRecoveryPolicy.shouldRecoverKeyguardFpOverlayVisibility(
-                true, detectionRunning, fpClientStopped,
-                fpVis, pressedVis, pressedIcon != null)) {
+        boolean recoverOverlay = PixelUdfpsPostShadeRecoveryPolicy
+                .shouldRecoverKeyguardFpOverlayVisibility(
+                        true, detectionRunning, fpClientStopped,
+                        fpVis, pressedVis, pressedIcon != null);
+        ClassLoader uiLoader = uiMech.getClass().getClassLoader();
+        boolean ensureFpSurface = fpIcon != null
+                && PixelUdfpsPostShadeRecoveryPolicy.shouldEnsureRestingSurfaceVisibility(
+                        true, detectionRunning, fpClientStopped, fpVis,
+                        readRapidUnlockLayerComposed(uiLoader, FP_LAYER_NAME));
+        boolean ensurePressedSurface = pressedIcon != null
+                && PixelUdfpsPostShadeRecoveryPolicy.shouldEnsureRestingSurfaceVisibility(
+                        true, detectionRunning, fpClientStopped, pressedVis,
+                        readRapidUnlockLayerComposed(uiLoader, FPP_LAYER_NAME));
+        if (!recoverOverlay && !ensureFpSurface && !ensurePressedSurface) {
             return;
         }
 
@@ -2161,6 +2289,13 @@ final class PixelUdfpsController {
             int livePressedVis = livePressed != null ? livePressed.getVisibility() : View.GONE;
             if (liveFpVis == View.VISIBLE
                     && (livePressed == null || livePressedVis == View.VISIBLE)) {
+                if (ensureFpSurface && liveFp != null) {
+                    ensureUdfpsSurfaceShownNow(liveFp, FP_LAYER_NAME, source + "#resting-fp");
+                }
+                if (ensurePressedSurface && livePressed != null) {
+                    ensureUdfpsSurfaceShownNow(
+                            livePressed, FPP_LAYER_NAME, source + "#resting-pressed");
+                }
                 return;
             }
             writeBooleanField(targetUiMech, "hasHideIconByQs", false);
@@ -2185,12 +2320,15 @@ final class PixelUdfpsController {
                 ImageView afterFp = findFingerprintIcon(targetUiMech);
                 ImageView afterPressed = findPressedIcon(targetUiMech);
                 if (afterFp != null && afterFp.getVisibility() == View.VISIBLE) {
-                    schedulePrimaryIconSurfaceResync(afterFp, source + "#optical-post");
+                    scheduleUdfpsSurfaceShowResync(
+                            afterFp, FP_LAYER_NAME, source + "#optical-post");
                     if (afterPressed != null && afterPressed.getVisibility() != View.VISIBLE) {
                         afterPressed.setVisibility(View.VISIBLE);
                     }
                 }
                 if (afterPressed != null && afterPressed.getVisibility() == View.VISIBLE) {
+                    scheduleUdfpsSurfaceShowResync(
+                            afterPressed, FPP_LAYER_NAME, source + "#optical-post");
                     updatePressedHdr(afterPressed, isPressedTouchActive(afterPressed), true);
                 }
             });
@@ -2268,8 +2406,12 @@ final class PixelUdfpsController {
                 hideDimmedIconOverlay(primaryIcon);
             }
         }
-        dispatchViewOperation(pressedIcon, source,
-                () -> applyPressedCarrierVisibility(pressedIcon, touchDown, source));
+        dispatchViewOperation(pressedIcon, source, () -> {
+            if (touchDown) {
+                ensureUdfpsSurfaceShownNow(pressedIcon, FPP_LAYER_NAME, source + "#touch-down");
+            }
+            applyPressedCarrierVisibility(pressedIcon, touchDown, source);
+        });
     }
 
     private static boolean isPressedTouchActive(ImageView pressedIcon) {

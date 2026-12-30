@@ -6320,14 +6320,15 @@ final class PixelAodHook {
                 mediaCandidate,
                 importance);
         if (eligible) {
-            PixelAodLog.log("correcting OOS lockscreen notification visibility pkg="
-                    + sbn.getPackageName()
-                    + " key=" + sbn.getKey()
-                    + " source=" + source
-                    + " importance=" + importance
-                    + " category=" + notification.category
-                    + " visibility=" + notification.visibility
-                    + " trace=" + PixelAodClockView.currentAodTraceId());
+            PixelAodLog.log("correcting OOS lockscreen notification visibility", () ->
+                    "correcting OOS lockscreen notification visibility pkg="
+                            + sbn.getPackageName()
+                            + " key=" + sbn.getKey()
+                            + " source=" + source
+                            + " importance=" + importance
+                            + " category=" + notification.category
+                            + " visibility=" + notification.visibility
+                            + " trace=" + PixelAodClockView.currentAodTraceId());
         }
         return eligible;
     }

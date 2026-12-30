@@ -4,7 +4,9 @@ import android.view.View;
 
 import org.junit.Test;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 public final class PixelUdfpsPostShadeRecoveryPolicyTest {
@@ -85,5 +87,55 @@ public final class PixelUdfpsPostShadeRecoveryPolicyTest {
                 true, false, true));
         assertFalse(PixelUdfpsPostShadeRecoveryPolicy.shouldResyncPrimarySurfaceVisibility(
                 true, true, false));
+    }
+
+    @Test
+    public void resyncsDroppedRapidUnlockShowForBothPrimaryAndPressedLayersOnly() {
+        assertTrue(PixelUdfpsPostShadeRecoveryPolicy.isUdfpsRapidUnlockLayer(
+                "OnScreenFingerprintIcon"));
+        assertTrue(PixelUdfpsPostShadeRecoveryPolicy.isUdfpsRapidUnlockLayer(
+                "OnScreenFingerprintPressedIcon"));
+        assertFalse(PixelUdfpsPostShadeRecoveryPolicy.isUdfpsRapidUnlockLayer(
+                "NotificationShade"));
+        assertFalse(PixelUdfpsPostShadeRecoveryPolicy.isUdfpsRapidUnlockLayer(null));
+
+        assertEquals("fpComposed",
+                PixelUdfpsPostShadeRecoveryPolicy.rapidUnlockComposedFieldName(
+                        "OnScreenFingerprintIcon"));
+        assertEquals("fppComposed",
+                PixelUdfpsPostShadeRecoveryPolicy.rapidUnlockComposedFieldName(
+                        "OnScreenFingerprintPressedIcon"));
+        assertNull(PixelUdfpsPostShadeRecoveryPolicy.rapidUnlockComposedFieldName(
+                "NotificationShade"));
+
+        // Exact ColorOS 17 post-QS collapse race: want show while surface is still NO_SURFACE.
+        assertTrue(PixelUdfpsPostShadeRecoveryPolicy.shouldResyncDroppedRapidUnlockShow(
+                "OnScreenFingerprintPressedIcon", true, false));
+        assertTrue(PixelUdfpsPostShadeRecoveryPolicy.shouldResyncDroppedRapidUnlockShow(
+                "OnScreenFingerprintIcon", true, false));
+
+        // Do not schedule resync when surface was already valid, when hiding, or for shade layer.
+        assertFalse(PixelUdfpsPostShadeRecoveryPolicy.shouldResyncDroppedRapidUnlockShow(
+                "OnScreenFingerprintPressedIcon", true, true));
+        assertFalse(PixelUdfpsPostShadeRecoveryPolicy.shouldResyncDroppedRapidUnlockShow(
+                "OnScreenFingerprintPressedIcon", false, false));
+        assertFalse(PixelUdfpsPostShadeRecoveryPolicy.shouldResyncDroppedRapidUnlockShow(
+                "NotificationShade", true, false));
+    }
+
+    @Test
+    public void ensuresRestingSurfaceVisibilityEvenWhenViewsAlreadyVisible() {
+        assertTrue(PixelUdfpsPostShadeRecoveryPolicy.shouldEnsureRestingSurfaceVisibility(
+                true, true, false, View.VISIBLE, true));
+        assertFalse(PixelUdfpsPostShadeRecoveryPolicy.shouldEnsureRestingSurfaceVisibility(
+                false, true, false, View.VISIBLE, true));
+        assertFalse(PixelUdfpsPostShadeRecoveryPolicy.shouldEnsureRestingSurfaceVisibility(
+                true, false, false, View.VISIBLE, true));
+        assertFalse(PixelUdfpsPostShadeRecoveryPolicy.shouldEnsureRestingSurfaceVisibility(
+                true, true, true, View.VISIBLE, true));
+        assertFalse(PixelUdfpsPostShadeRecoveryPolicy.shouldEnsureRestingSurfaceVisibility(
+                true, true, false, View.GONE, true));
+        assertFalse(PixelUdfpsPostShadeRecoveryPolicy.shouldEnsureRestingSurfaceVisibility(
+                true, true, false, View.VISIBLE, false));
     }
 }
