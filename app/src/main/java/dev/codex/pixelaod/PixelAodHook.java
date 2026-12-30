@@ -3854,7 +3854,7 @@ final class PixelAodHook {
         int resId = cachedOplusBackgroundMaskResId;
         if (resId < 0) {
             resId = context.getResources().getIdentifier(
-                    OPLUS_BACKGROUND_MASK_ID_NAME, "id", SYSTEMUI_PACKAGE);
+                    OPLUS_BACKGROUND_MASK_ID_NAME, "id", "com.android.systemui");
             cachedOplusBackgroundMaskResId = resId;
         }
         if (resId == 0) {
