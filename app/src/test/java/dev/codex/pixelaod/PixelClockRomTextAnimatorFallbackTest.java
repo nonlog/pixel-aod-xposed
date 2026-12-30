@@ -56,4 +56,22 @@ public final class PixelClockRomTextAnimatorFallbackTest {
         assertEquals("'wght' 300, 'wdth' 90, 'ROND' 50, 'GRAD' 0, 'opsz' 120, 'slnt' 0",
                 PixelClockRomTextAnimatorRuntime.quantizeVariation(301f, 120f, 90f, 50f));
     }
+
+    @Test
+    public void packsQuantizedVariationKeysAndSnapsSelfContainedMorphSteps() {
+        long keyA = PixelClockRomTextAnimatorRuntime.packQuantizedVariationKey(
+                201.1f, 144f, 85.2f, 100f);
+        long keyB = PixelClockRomTextAnimatorRuntime.packQuantizedVariationKey(
+                199.2f, 143.1f, 84.8f, 99.7f);
+        long keyDifferentWeight = PixelClockRomTextAnimatorRuntime.packQuantizedVariationKey(
+                205f, 144f, 85f, 100f);
+        assertEquals(keyA, keyB);
+        org.junit.Assert.assertNotEquals(keyA, keyDifferentWeight);
+
+        assertEquals(0f, PixelClockRomTextAnimatorRuntime.snapMorphStepFraction(-0.2f), 0.0001f);
+        assertEquals(1f, PixelClockRomTextAnimatorRuntime.snapMorphStepFraction(1.4f), 0.0001f);
+        assertEquals(0.5f, PixelClockRomTextAnimatorRuntime.snapMorphStepFraction(0.502f), 0.0001f);
+        assertEquals(12f / PixelClockRomTextAnimatorRuntime.SELF_CONTAINED_MORPH_STEPS,
+                PixelClockRomTextAnimatorRuntime.snapMorphStepFraction(0.5f), 0.0001f);
+    }
 }

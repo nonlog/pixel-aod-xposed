@@ -5,8 +5,13 @@ import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.os.Build;
 
+import android.os.Process;
+
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class PixelAodSettings {
     private static final String LEGACY_KEY_AOD_DISPLAY_MODE = "module_aod_display_mode";
@@ -115,7 +120,21 @@ public final class PixelAodSettings {
     private static final Map<String, String> CACHE = new HashMap<>();
     private static long lastLoadMillis;
     private static int cachedUserId = Integer.MIN_VALUE;
+    private static boolean hasWarmSnapshot;
     private static final long CACHE_TTL_MILLIS = 2_000L;
+    private static final AtomicBoolean ASYNC_RELOAD_IN_FLIGHT = new AtomicBoolean(false);
+    private static final ExecutorService RELOAD_EXECUTOR =
+            Executors.newSingleThreadExecutor(runnable -> {
+                Thread thread = new Thread(() -> {
+                    try {
+                        Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
+                    } catch (Throwable ignored) {
+                    }
+                    runnable.run();
+                }, "PixelAodSettingsReload");
+                thread.setDaemon(true);
+                return thread;
+            });
 
     private PixelAodSettings() {
     }
@@ -228,10 +247,16 @@ public final class PixelAodSettings {
             CACHE.clear();
             cachedUserId = normalizedUserId;
             lastLoadMillis = 0L;
+            hasWarmSnapshot = false;
         }
         load(context, true, normalizedUserId);
         PixelAodLog.i("Pixel AOD selected-user settings switched user=" + normalizedUserId
                 + " source=" + (source != null ? source : "unknown"));
+    }
+
+    static boolean shouldDispatchAsyncRefresh(boolean force, boolean warmSnapshot,
+            boolean sameUser, boolean ttlExpired) {
+        return !force && warmSnapshot && sameUser && ttlExpired;
     }
 
     static int cachedUserIdForDiagnostics() {
@@ -258,19 +283,46 @@ public final class PixelAodSettings {
         }
         int userId = Math.max(0, requestedUserId);
         long now = android.os.SystemClock.uptimeMillis();
+        boolean dispatchAsync = false;
         synchronized (CACHE) {
-            if (cachedUserId != userId) {
+            boolean sameUser = cachedUserId == userId;
+            if (!sameUser) {
                 // Clear before querying so a temporarily unavailable target-user provider can never
                 // leak the previous user's presentation preferences through the cache.
                 CACHE.clear();
                 cachedUserId = userId;
                 lastLoadMillis = 0L;
+                hasWarmSnapshot = false;
             }
-            if (!force && now - lastLoadMillis < CACHE_TTL_MILLIS) {
+            boolean ttlExpired = now - lastLoadMillis >= CACHE_TTL_MILLIS;
+            if (!force && !ttlExpired) {
                 return;
             }
-            lastLoadMillis = now;
+            if (shouldDispatchAsyncRefresh(force, hasWarmSnapshot, sameUser, ttlExpired)) {
+                lastLoadMillis = now;
+                dispatchAsync = true;
+            } else {
+                lastLoadMillis = now;
+            }
         }
+        if (dispatchAsync) {
+            if (ASYNC_RELOAD_IN_FLIGHT.compareAndSet(false, true)) {
+                Context appCtx = context.getApplicationContext() != null
+                        ? context.getApplicationContext() : context;
+                RELOAD_EXECUTOR.execute(() -> {
+                    try {
+                        queryAndStore(appCtx, userId);
+                    } finally {
+                        ASYNC_RELOAD_IN_FLIGHT.set(false);
+                    }
+                });
+            }
+            return;
+        }
+        queryAndStore(context, userId);
+    }
+
+    private static void queryAndStore(Context context, int userId) {
         HashMap<String, String> values = new HashMap<>();
         android.net.Uri queryUri = SelectedUserScope.settingsUriForUser(
                 context, PixelAodSettingsProvider.URI, userId);
@@ -295,6 +347,7 @@ public final class PixelAodSettings {
             }
             CACHE.clear();
             CACHE.putAll(values);
+            hasWarmSnapshot = true;
         }
         PixelAodLog.setDebugEnabled(Boolean.parseBoolean(
                 values.getOrDefault(KEY_DEBUG_LOGGING,

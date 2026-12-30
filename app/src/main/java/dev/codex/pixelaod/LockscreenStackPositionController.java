@@ -9,6 +9,8 @@ import android.view.ViewGroup;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Raises the ColorOS/OPlus lockscreen notification stack top padding so notification cards sit
@@ -31,6 +33,12 @@ final class LockscreenStackPositionController {
     private static volatile int lastLoggedPaddingPx = -1;
     private static volatile boolean lastPanelHasVisibleLockscreenContent;
     private static volatile boolean suppressSmallSizeDeliverHookInstalled;
+    private static final AtomicBoolean PENDING_REFRESH = new AtomicBoolean(false);
+    private static final Object MISSING_MEMBER = new Object();
+    private static final ConcurrentHashMap<Class<?>, ConcurrentHashMap<String, Object>> FIELD_CACHE =
+            new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Class<?>, ConcurrentHashMap<String, Object>> METHOD_CACHE =
+            new ConcurrentHashMap<>();
 
     private LockscreenStackPositionController() {
     }
@@ -242,7 +250,11 @@ final class LockscreenStackPositionController {
     }
 
     static void requestRefresh(String source) {
+        if (!PENDING_REFRESH.compareAndSet(false, true)) {
+            return;
+        }
         Runnable task = () -> {
+            PENDING_REFRESH.set(false);
             Object controller = lastPanelController.get();
             if (controller == null) {
                 return;
@@ -268,14 +280,11 @@ final class LockscreenStackPositionController {
                         + source, t);
             }
         };
-        Looper mainLooper = Looper.getMainLooper();
-        if (mainLooper != null && Looper.myLooper() == mainLooper) {
-            task.run();
+        Handler handler = mainHandler();
+        if (handler != null) {
+            handler.post(task);
         } else {
-            Handler handler = mainHandler();
-            if (handler != null) {
-                handler.post(task);
-            }
+            PENDING_REFRESH.set(false);
         }
     }
 
@@ -544,16 +553,40 @@ final class LockscreenStackPositionController {
     }
 
     private static Method findMethod(Class<?> type, String name, Class<?>... parameterTypes) {
+        if (type == null || name == null) {
+            return null;
+        }
+        String key;
+        if (parameterTypes == null || parameterTypes.length == 0) {
+            key = name;
+        } else {
+            StringBuilder sb = new StringBuilder(name).append('(');
+            for (int i = 0; i < parameterTypes.length; i++) {
+                if (i > 0) {
+                    sb.append(',');
+                }
+                sb.append(parameterTypes[i].getName());
+            }
+            key = sb.append(')').toString();
+        }
+        ConcurrentHashMap<String, Object> classMethods = METHOD_CACHE.computeIfAbsent(
+                type, ignored -> new ConcurrentHashMap<>());
+        Object cached = classMethods.get(key);
+        if (cached != null) {
+            return cached == MISSING_MEMBER ? null : (Method) cached;
+        }
         Class<?> current = type;
         while (current != null && current != Object.class) {
             try {
                 Method method = current.getDeclaredMethod(name, parameterTypes);
                 method.setAccessible(true);
+                classMethods.put(key, method);
                 return method;
             } catch (NoSuchMethodException ignored) {
                 current = current.getSuperclass();
             }
         }
+        classMethods.put(key, MISSING_MEMBER);
         return null;
     }
 
@@ -601,23 +634,47 @@ final class LockscreenStackPositionController {
         return Boolean.TRUE.equals(invokeBooleanMethod(controller, "isBouncerShowing"));
     }
 
-    private static Object readFieldOrNull(Object owner, String name) {
-        if (owner == null) {
+    private static Field findField(Class<?> type, String name) {
+        if (type == null || name == null) {
             return null;
         }
-        Class<?> current = owner.getClass();
+        ConcurrentHashMap<String, Object> classFields = FIELD_CACHE.computeIfAbsent(
+                type, ignored -> new ConcurrentHashMap<>());
+        Object cached = classFields.get(name);
+        if (cached != null) {
+            return cached == MISSING_MEMBER ? null : (Field) cached;
+        }
+        Class<?> current = type;
         while (current != null && current != Object.class) {
             try {
                 Field field = current.getDeclaredField(name);
                 field.setAccessible(true);
-                return field.get(owner);
+                classFields.put(name, field);
+                return field;
             } catch (NoSuchFieldException ignored) {
                 current = current.getSuperclass();
             } catch (Throwable ignored) {
+                classFields.put(name, MISSING_MEMBER);
                 return null;
             }
         }
+        classFields.put(name, MISSING_MEMBER);
         return null;
+    }
+
+    private static Object readFieldOrNull(Object owner, String name) {
+        if (owner == null) {
+            return null;
+        }
+        Field field = findField(owner.getClass(), name);
+        if (field == null) {
+            return null;
+        }
+        try {
+            return field.get(owner);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static int readIntField(Object owner, String name, int fallback) {
@@ -634,18 +691,13 @@ final class LockscreenStackPositionController {
         if (owner == null) {
             return;
         }
-        Class<?> current = owner.getClass();
-        while (current != null && current != Object.class) {
-            try {
-                Field field = current.getDeclaredField(name);
-                field.setAccessible(true);
-                field.setInt(owner, value);
-                return;
-            } catch (NoSuchFieldException ignored) {
-                current = current.getSuperclass();
-            } catch (Throwable ignored) {
-                return;
-            }
+        Field field = findField(owner.getClass(), name);
+        if (field == null) {
+            return;
+        }
+        try {
+            field.setInt(owner, value);
+        } catch (Throwable ignored) {
         }
     }
 
@@ -653,18 +705,13 @@ final class LockscreenStackPositionController {
         if (owner == null) {
             return;
         }
-        Class<?> current = owner.getClass();
-        while (current != null && current != Object.class) {
-            try {
-                Field field = current.getDeclaredField(name);
-                field.setAccessible(true);
-                field.setBoolean(owner, value);
-                return;
-            } catch (NoSuchFieldException ignored) {
-                current = current.getSuperclass();
-            } catch (Throwable ignored) {
-                return;
-            }
+        Field field = findField(owner.getClass(), name);
+        if (field == null) {
+            return;
+        }
+        try {
+            field.setBoolean(owner, value);
+        } catch (Throwable ignored) {
         }
     }
 }

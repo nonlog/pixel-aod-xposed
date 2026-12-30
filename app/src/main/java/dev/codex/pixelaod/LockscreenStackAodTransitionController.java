@@ -21,6 +21,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Coordinates {@code NotificationStackScrollLayout} visibility/alpha across Lockscreen <-> AOD
@@ -69,6 +70,27 @@ final class LockscreenStackAodTransitionController {
     private static boolean frameCallbackPosted;
 
     private static final Map<Drawable, Integer> SCALED_FROSTED_DRAWABLES = new WeakHashMap<>();
+    private static final List<FrostedFadeTarget> ACTIVE_FADE_TARGETS = new ArrayList<>();
+    private static final List<WeakReference<View>> ACTIVE_BLUR_HOST_VIEWS = new ArrayList<>();
+    private static final Object MISSING_BG_FIELD = new Object();
+    private static final ConcurrentHashMap<Class<?>, Object> NOTIFICATION_BG_FIELD_CACHE =
+            new ConcurrentHashMap<>();
+
+    private static final class FrostedFadeTarget {
+        final WeakReference<Drawable> drawableRef;
+        final WeakReference<View> ownerViewRef;
+        final boolean cardBlurComposite;
+        final int baseAlpha;
+        int lastAppliedAlpha = Integer.MIN_VALUE;
+
+        FrostedFadeTarget(Drawable drawable, View ownerView, boolean cardBlurComposite,
+                int baseAlpha) {
+            this.drawableRef = new WeakReference<>(drawable);
+            this.ownerViewRef = new WeakReference<>(ownerView);
+            this.cardBlurComposite = cardBlurComposite;
+            this.baseAlpha = baseAlpha;
+        }
+    }
 
     private static final ViewTreeObserver.OnPreDrawListener PRE_DRAW_LISTENER = () -> {
         onStackPreDraw();
@@ -569,18 +591,21 @@ final class LockscreenStackAodTransitionController {
 
         if (target != null) {
             applyManagedAlpha(target, savedBaseAlpha * currentMultiplier);
-            scaleTrackedFrostedDrawables(target, currentMultiplier);
+            captureWakeFadeTargets(target);
+            applyMultiplierToCachedFadeTargets(currentMultiplier);
             if (managedHidden && systemWantedVisibility == View.VISIBLE
                     && target.getVisibility() != View.VISIBLE) {
                 applyManagedVisibility(target, View.VISIBLE);
             }
             managedHidden = false;
-            invalidateStackBlurChildren(target);
+            invalidateActiveBlurHostViews(target);
         }
         scheduleFrameLoop();
         PixelAodLog.i("started lockscreen notification stack wake fade"
                 + " startAlpha=" + currentMultiplier
                 + " durationMs=" + wakeFadeDurationMs
+                + " cachedTargets=" + ACTIVE_FADE_TARGETS.size()
+                + " cachedHosts=" + ACTIVE_BLUR_HOST_VIEWS.size()
                 + " reason=" + reason);
     }
 
@@ -641,7 +666,7 @@ final class LockscreenStackAodTransitionController {
                     savedBaseAlpha * currentMultiplier);
             if (Math.abs(liveAlpha - desired) > 0.003f) {
                 applyManagedAlpha(stack, desired);
-                invalidateStackBlurChildren(stack);
+                invalidateActiveBlurHostViews(stack);
             }
         }
     }
@@ -652,13 +677,15 @@ final class LockscreenStackAodTransitionController {
         }
         float desired = LockscreenStackAodTransitionPolicy.clamp01(
                 savedBaseAlpha * currentMultiplier);
-        applyManagedAlpha(stack, desired);
-        scaleTrackedFrostedDrawables(stack, currentMultiplier);
-        invalidateStackBlurChildren(stack);
+        if (Math.abs(stack.getAlpha() - desired) > 0.001f) {
+            applyManagedAlpha(stack, desired);
+        }
+        applyMultiplierToCachedFadeTargets(currentMultiplier);
     }
 
     private static void commitAodHiddenInternal(View stack, String reason) {
         cancelFrameLoop();
+        clearCachedWakeFadeTargets();
         mode = LockscreenStackAodTransitionPolicy.Mode.AOD_HIDDEN;
         wakeHeadStartScheduled = false;
         wakeTransitionReady = false;
@@ -876,11 +903,12 @@ final class LockscreenStackAodTransitionController {
                     && target.getVisibility() == View.INVISIBLE) {
                 applyManagedVisibility(target, View.VISIBLE);
             }
-            invalidateStackBlurChildren(target);
+            invalidateActiveBlurHostViews(target);
             PixelAodLog.i("restored lockscreen notification stack to IDLE"
                     + " alpha=" + restoreAlpha
                     + " reason=" + reason);
         }
+        clearCachedWakeFadeTargets();
         managedHidden = false;
     }
 
@@ -1003,25 +1031,178 @@ final class LockscreenStackAodTransitionController {
         }
     }
 
-    private static void maybeScaleViewFrostedDrawable(View view, float multiplier) {
-        scaleIfManagedBlurDrawable(view.getBackground(), multiplier, 0);
-        if (!view.getClass().getName().endsWith("NotificationBackgroundView")) {
+    private static void clearCachedWakeFadeTargets() {
+        ACTIVE_FADE_TARGETS.clear();
+        ACTIVE_BLUR_HOST_VIEWS.clear();
+    }
+
+    private static void captureWakeFadeTargets(View stack) {
+        clearCachedWakeFadeTargets();
+        if (stack == null) {
             return;
         }
-        try {
-            Object bg = ModernHookBridge.getObjectField(view, "mBackground");
-            if (bg instanceof Drawable) {
-                scaleIfManagedBlurDrawable((Drawable) bg, multiplier, 0);
-                return;
+        collectFrostedFadeTargetsRecursive(stack, 0);
+    }
+
+    private static void collectFrostedFadeTargetsRecursive(View view, int depth) {
+        if (view == null || depth > MAX_VIEW_TRAVERSAL_DEPTH) {
+            return;
+        }
+        if (depth > 0 && view.getVisibility() != View.VISIBLE) {
+            return;
+        }
+        if (depth > 0) {
+            boolean foundOnView = collectManagedBlurDrawablesFromView(view);
+            if (foundOnView) {
+                ACTIVE_BLUR_HOST_VIEWS.add(new WeakReference<>(view));
             }
-        } catch (Throwable ignored) {
+        }
+        if (depth == MAX_VIEW_TRAVERSAL_DEPTH || !(view instanceof ViewGroup)) {
+            return;
+        }
+        ViewGroup group = (ViewGroup) view;
+        int count = group.getChildCount();
+        for (int i = 0; i < count; i++) {
+            View child = group.getChildAt(i);
+            if (child != null && child.getVisibility() == View.VISIBLE) {
+                collectFrostedFadeTargetsRecursive(child, depth + 1);
+            }
+        }
+    }
+
+    private static boolean collectManagedBlurDrawablesFromView(View view) {
+        boolean found = collectManagedBlurDrawable(view.getBackground(), view, 0);
+        Drawable bgFieldDrawable = readCachedNotificationBackgroundDrawable(view);
+        if (bgFieldDrawable != null && bgFieldDrawable != view.getBackground()) {
+            found |= collectManagedBlurDrawable(bgFieldDrawable, view, 0);
+        }
+        return found;
+    }
+
+    private static boolean collectManagedBlurDrawable(
+            Drawable drawable,
+            View ownerView,
+            int layerDepth) {
+        if (drawable == null || layerDepth > 3) {
+            return false;
+        }
+        if (drawable instanceof LayerDrawable) {
+            LayerDrawable layers = (LayerDrawable) drawable;
+            int count = layers.getNumberOfLayers();
+            boolean found = false;
+            for (int i = 0; i < count; i++) {
+                found |= collectManagedBlurDrawable(layers.getDrawable(i), ownerView,
+                        layerDepth + 1);
+            }
+            return found;
+        }
+        String clsName = drawable.getClass().getName();
+        boolean isFrosted = clsName.contains("FrostedBlurGradientDrawable");
+        boolean isComposite = !isFrosted && clsName.contains("CardBlurCompositeDrawable");
+        if (!isFrosted && !isComposite) {
+            return false;
+        }
+        Integer base = SCALED_FROSTED_DRAWABLES.get(drawable);
+        if (base == null) {
+            int current = drawable.getAlpha();
+            base = current > 10 ? current : 255;
+            SCALED_FROSTED_DRAWABLES.put(drawable, base);
+        }
+        ACTIVE_FADE_TARGETS.add(new FrostedFadeTarget(drawable, ownerView, isComposite, base));
+        return true;
+    }
+
+    private static void applyMultiplierToCachedFadeTargets(float multiplier) {
+        int count = ACTIVE_FADE_TARGETS.size();
+        for (int i = 0; i < count; i++) {
+            FrostedFadeTarget target = ACTIVE_FADE_TARGETS.get(i);
+            Drawable drawable = target.drawableRef.get();
+            if (drawable == null) {
+                continue;
+            }
+            int targetAlpha;
+            if (target.cardBlurComposite) {
+                targetAlpha = multiplier <= LockscreenStackAodTransitionPolicy.BLUR_RELEASE_DRAW_ALPHA
+                        ? 0
+                        : target.baseAlpha;
+            } else {
+                targetAlpha = LockscreenStackAodTransitionPolicy.resolveFrostedDrawableAlpha(
+                        target.baseAlpha, multiplier);
+            }
+            if (targetAlpha != target.lastAppliedAlpha) {
+                target.lastAppliedAlpha = targetAlpha;
+                drawable.setAlpha(targetAlpha);
+                View owner = target.ownerViewRef.get();
+                if (owner != null && owner.getVisibility() == View.VISIBLE) {
+                    owner.invalidate();
+                }
+            }
+        }
+    }
+
+    private static void invalidateActiveBlurHostViews(View stack) {
+        if (stack != null) {
+            stack.invalidate();
+        }
+        int count = ACTIVE_BLUR_HOST_VIEWS.size();
+        for (int i = 0; i < count; i++) {
+            View host = ACTIVE_BLUR_HOST_VIEWS.get(i).get();
+            if (host != null && host.getVisibility() == View.VISIBLE) {
+                host.invalidate();
+            }
+        }
+    }
+
+    private static Drawable readCachedNotificationBackgroundDrawable(View view) {
+        if (view == null) {
+            return null;
+        }
+        Class<?> cls = view.getClass();
+        Object cached = NOTIFICATION_BG_FIELD_CACHE.get(cls);
+        if (cached == null) {
+            if (!cls.getName().endsWith("NotificationBackgroundView")) {
+                NOTIFICATION_BG_FIELD_CACHE.put(cls, MISSING_BG_FIELD);
+                return null;
+            }
+            Field resolved = findDeclaredFieldInHierarchy(cls, "mBackground");
+            if (resolved == null) {
+                resolved = findDeclaredFieldInHierarchy(cls, "mBackgroundDrawable");
+            }
+            cached = resolved != null ? resolved : MISSING_BG_FIELD;
+            NOTIFICATION_BG_FIELD_CACHE.put(cls, cached);
+        }
+        if (cached == MISSING_BG_FIELD) {
+            return null;
         }
         try {
-            Object bg2 = ModernHookBridge.getObjectField(view, "mBackgroundDrawable");
-            if (bg2 instanceof Drawable) {
-                scaleIfManagedBlurDrawable((Drawable) bg2, multiplier, 0);
-            }
+            Object value = ((Field) cached).get(view);
+            return value instanceof Drawable ? (Drawable) value : null;
         } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Field findDeclaredFieldInHierarchy(Class<?> cls, String name) {
+        Class<?> current = cls;
+        while (current != null && current != Object.class) {
+            try {
+                Field field = current.getDeclaredField(name);
+                field.setAccessible(true);
+                return field;
+            } catch (NoSuchFieldException ignored) {
+                current = current.getSuperclass();
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static void maybeScaleViewFrostedDrawable(View view, float multiplier) {
+        scaleIfManagedBlurDrawable(view.getBackground(), multiplier, 0);
+        Drawable bgFieldDrawable = readCachedNotificationBackgroundDrawable(view);
+        if (bgFieldDrawable != null && bgFieldDrawable != view.getBackground()) {
+            scaleIfManagedBlurDrawable(bgFieldDrawable, multiplier, 0);
         }
     }
 

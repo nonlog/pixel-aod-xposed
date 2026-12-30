@@ -651,6 +651,9 @@ final class PixelClockHostView extends FrameLayout {
         cancelLiveAodCrossfade();
         cancelScheduledTargetApply();
         cancelRunningPropertyAnimations();
+        if (morphRuntime != null) {
+            morphRuntime.cancelSharedGroupAnimation();
+        }
         for (TextView digit : largeSet.digits) {
             if (digit instanceof PixelClockMorphingGlyphView) {
                 ((PixelClockMorphingGlyphView) digit).resetMorphStyleTarget();
@@ -4464,6 +4467,10 @@ final class PixelClockHostView extends FrameLayout {
         applyGlyphSetVariation(compactSet, smallVar);
         applyGlyphSetVariation(aodLargeSet, aodLargeVar);
         applyGlyphSetVariation(aodCompactSet, aodSmallVar);
+        if (morphRuntime != null) {
+            morphRuntime.prewarmSelfContainedTransitionPairs(
+                    aodLargeVar, largeVar, aodSmallVar, smallVar);
+        }
         if (!firstInit) {
             stableLargeForecastContentWidthPx = Float.NaN;
             informationShadowApplied = null;
@@ -4516,6 +4523,57 @@ final class PixelClockHostView extends FrameLayout {
                 presentation.dozing());
         int color = PixelClockVisualStylePolicy.clockColor(presentation.visualScene(),
                 presentation.dozing(), monetColor, aodMonetColor);
+        if (morphRuntime != null && morphRuntime.isSelfContained() && motionInterpolator != null) {
+            List<PixelClockRomTextAnimatorRuntime.Bridge> groupBridges = new ArrayList<>(5);
+            boolean allReady = true;
+            boolean anyChanged = false;
+            for (TextView digit : largeSet.digits) {
+                if (!(digit instanceof PixelClockMorphingGlyphView)) {
+                    allReady = false;
+                    break;
+                }
+                PixelClockMorphingGlyphView glyph = (PixelClockMorphingGlyphView) digit;
+                PixelClockRomTextAnimatorRuntime.Bridge bridge = glyph.morphBridge();
+                if (bridge == null) {
+                    allReady = false;
+                    break;
+                }
+                if (!glyph.matchesMorphTarget(variation, color)) {
+                    anyChanged = true;
+                }
+                groupBridges.add(bridge);
+            }
+            if (allReady && largeSet.colon instanceof PixelClockMorphingGlyphView) {
+                PixelClockMorphingGlyphView colonGlyph =
+                        (PixelClockMorphingGlyphView) largeSet.colon;
+                PixelClockRomTextAnimatorRuntime.Bridge colonBridge = colonGlyph.morphBridge();
+                if (colonBridge != null) {
+                    if (!colonGlyph.matchesMorphTarget(variation, color)) {
+                        anyChanged = true;
+                    }
+                    groupBridges.add(colonBridge);
+                } else {
+                    allReady = false;
+                }
+            } else {
+                allReady = false;
+            }
+            if (allReady) {
+                if (!anyChanged) {
+                    return;
+                }
+                for (TextView digit : largeSet.digits) {
+                    ((PixelClockMorphingGlyphView) digit).recordMorphTarget(variation, color);
+                }
+                ((PixelClockMorphingGlyphView) largeSet.colon).recordMorphTarget(variation, color);
+                morphRuntime.animateSelfContainedGroup(
+                        groupBridges,
+                        new PixelClockFontPolicy.MorphStyleSpec(
+                                variation, color, animate, duration),
+                        motionInterpolator);
+                return;
+            }
+        }
         for (TextView digit : largeSet.digits) {
             if (digit instanceof PixelClockMorphingGlyphView) {
                 ((PixelClockMorphingGlyphView) digit).setMorphStyle(variation, color, animate,

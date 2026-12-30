@@ -118,6 +118,20 @@ final class PixelClockMorphingGlyphView extends TextView {
         return true;
     }
 
+    PixelClockRomTextAnimatorRuntime.Bridge morphBridge() {
+        return bridge;
+    }
+
+    boolean matchesMorphTarget(String variation, int color) {
+        return variation != null && variation.equals(targetVariation)
+                && targetColor != null && targetColor == color;
+    }
+
+    void recordMorphTarget(String variation, int color) {
+        targetVariation = variation;
+        targetColor = color;
+    }
+
     void resetMorphStyleTarget() {
         targetVariation = null;
         targetColor = null;

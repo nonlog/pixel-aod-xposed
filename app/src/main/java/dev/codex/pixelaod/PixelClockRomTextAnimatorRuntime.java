@@ -28,7 +28,10 @@ import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
+import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -56,15 +59,30 @@ final class PixelClockRomTextAnimatorRuntime {
     private static final int FONT_CACHE_MAX_ENTRIES = 96;
     private static final int SELF_CONTAINED_WGHT_STEP = 5;
     private static final int SELF_CONTAINED_OPSZ_STEP = 4;
+    static final int SELF_CONTAINED_MORPH_STEPS = 24;
     private static final long PREWARM_DELAY_MS = 2000L;
     private static final String PREWARM_TEXT = "8";
     private static final int PREWARM_LAYOUT_WIDTH_PX = 256;
     private static final float PREWARM_TEXT_SIZE_PX = 128f;
+    private static final ExecutorService SELF_CONTAINED_PREWARM_EXECUTOR =
+            Executors.newSingleThreadExecutor(runnable -> {
+                Thread thread = new Thread(() -> {
+                    try {
+                        Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
+                    } catch (Throwable ignored) {
+                    }
+                    runnable.run();
+                }, "PixelClockSelfFontPrewarm");
+                thread.setDaemon(true);
+                return thread;
+            });
 
     private final boolean selfContained;
     private final Context appContext;
     private final ByteBuffer fontBuffer;
-    private final LruCache<String, Typeface> selfContainedCache;
+    private final LruCache<Long, Typeface> selfContainedCache;
+    private String lastSelfContainedPrewarmSignature;
+    private ValueAnimator sharedGroupAnimator;
 
     private final Constructor<?> animatorConstructor;
     private final Object cache;
@@ -259,20 +277,199 @@ final class PixelClockRomTextAnimatorRuntime {
         }
     }
 
-    private Typeface resolveVariantTypeface(String variation) {
-        if (variation == null || selfContainedCache == null) {
+    boolean isSelfContained() {
+        return selfContained;
+    }
+
+    void prewarmSelfContainedTransitionPairs(String aodLargeVar, String largeVar,
+            String aodSmallVar, String smallVar) {
+        if (!selfContained || selfContainedCache == null) {
+            return;
+        }
+        String signature = String.valueOf(aodLargeVar) + "|" + String.valueOf(largeVar) + "|"
+                + String.valueOf(aodSmallVar) + "|" + String.valueOf(smallVar);
+        synchronized (selfContainedCache) {
+            if (signature.equals(lastSelfContainedPrewarmSignature)) {
+                return;
+            }
+            lastSelfContainedPrewarmSignature = signature;
+        }
+        SELF_CONTAINED_PREWARM_EXECUTOR.execute(() -> {
+            long startedAt = android.os.SystemClock.uptimeMillis();
+            int built = 0;
+            built += prewarmSelfContainedPair(aodLargeVar, largeVar);
+            built += prewarmSelfContainedPair(aodSmallVar, smallVar);
+            if (built > 0) {
+                PixelAodLog.i("Pixel self-contained variable-font prewarm complete built="
+                        + built + " durationMs="
+                        + (android.os.SystemClock.uptimeMillis() - startedAt));
+            }
+        });
+    }
+
+    private int prewarmSelfContainedPair(String startVar, String endVar) {
+        if (startVar == null || endVar == null) {
+            return 0;
+        }
+        float startWght = parseAxis(startVar, "wght", 200f);
+        float startOpsz = parseAxis(startVar, "opsz", 144f);
+        float startWdth = parseAxis(startVar, "wdth", 85f);
+        float startRond = parseAxis(startVar, "ROND", 100f);
+        float endWght = parseAxis(endVar, "wght", 500f);
+        float endOpsz = parseAxis(endVar, "opsz", 144f);
+        float endWdth = parseAxis(endVar, "wdth", 100f);
+        float endRond = parseAxis(endVar, "ROND", 100f);
+        int built = 0;
+        long previousKey = Long.MIN_VALUE;
+        for (int step = 0; step <= SELF_CONTAINED_MORPH_STEPS; step++) {
+            float t = step / (float) SELF_CONTAINED_MORPH_STEPS;
+            float wght = startWght + (endWght - startWght) * t;
+            float opsz = startOpsz + (endOpsz - startOpsz) * t;
+            float wdth = startWdth + (endWdth - startWdth) * t;
+            float rond = startRond + (endRond - startRond) * t;
+            long packedKey = packQuantizedVariationKey(wght, opsz, wdth, rond);
+            if (packedKey == previousKey) {
+                continue;
+            }
+            previousKey = packedKey;
+            if (resolveVariantTypefaceIfMissing(packedKey, wght, opsz, wdth, rond)) {
+                built++;
+            }
+        }
+        return built;
+    }
+
+    private boolean resolveVariantTypefaceIfMissing(long packedKey, float wght, float opsz,
+            float wdth, float rond) {
+        synchronized (selfContainedCache) {
+            if (selfContainedCache.get(packedKey) != null) {
+                return false;
+            }
+        }
+        Typeface created = buildVariantTypeface(quantizeVariation(wght, opsz, wdth, rond));
+        if (created != null) {
+            synchronized (selfContainedCache) {
+                if (selfContainedCache.get(packedKey) == null) {
+                    selfContainedCache.put(packedKey, created);
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private Typeface resolveVariantTypeface(long packedKey, float wght, float opsz, float wdth,
+            float rond) {
+        if (selfContainedCache == null) {
             return baseTypeface;
         }
-        Typeface cached = selfContainedCache.get(variation);
-        if (cached != null) {
-            return cached;
+        synchronized (selfContainedCache) {
+            Typeface cached = selfContainedCache.get(packedKey);
+            if (cached != null) {
+                return cached;
+            }
         }
-        Typeface created = buildVariantTypeface(variation);
+        Typeface created = buildVariantTypeface(quantizeVariation(wght, opsz, wdth, rond));
         if (created != null) {
-            selfContainedCache.put(variation, created);
+            synchronized (selfContainedCache) {
+                selfContainedCache.put(packedKey, created);
+            }
             return created;
         }
         return baseTypeface;
+    }
+
+    void cancelSharedGroupAnimation() {
+        if (sharedGroupAnimator != null) {
+            sharedGroupAnimator.cancel();
+            sharedGroupAnimator = null;
+        }
+    }
+
+    boolean animateSelfContainedGroup(List<Bridge> bridges,
+            PixelClockFontPolicy.MorphStyleSpec style, TimeInterpolator interpolator) {
+        if (!selfContained || bridges == null || bridges.isEmpty() || style == null) {
+            return false;
+        }
+        Bridge lead = bridges.get(0);
+        if (lead == null || lead.selfRuntime != this) {
+            return false;
+        }
+        cancelSharedGroupAnimation();
+        for (int i = 0; i < bridges.size(); i++) {
+            Bridge b = bridges.get(i);
+            if (b != null) {
+                b.cancelLocalAnimator();
+            }
+        }
+        float targetWght = parseAxis(style.variation(), "wght", lead.currentWght);
+        float targetOpsz = parseAxis(style.variation(), "opsz", lead.currentOpsz);
+        float targetWdth = parseAxis(style.variation(), "wdth", lead.currentWdth);
+        float targetRond = parseAxis(style.variation(), "ROND", lead.currentRond);
+        int targetColor = style.color();
+        boolean allInitialized = true;
+        for (int i = 0; i < bridges.size(); i++) {
+            Bridge b = bridges.get(i);
+            if (b == null || !b.initialized) {
+                allInitialized = false;
+                break;
+            }
+        }
+        if (!allInitialized || !style.animate() || style.durationMillis() <= 0L) {
+            long packedKey = packQuantizedVariationKey(
+                    targetWght, targetOpsz, targetWdth, targetRond);
+            Typeface typeface = resolveVariantTypeface(
+                    packedKey, targetWght, targetOpsz, targetWdth, targetRond);
+            for (int i = 0; i < bridges.size(); i++) {
+                Bridge b = bridges.get(i);
+                if (b != null) {
+                    b.initialized = true;
+                    b.applyResolvedSelfContainedState(targetWght, targetOpsz, targetWdth,
+                            targetRond, targetColor, packedKey, typeface);
+                }
+            }
+            return true;
+        }
+        final float startWght = lead.currentWght;
+        final float startOpsz = lead.currentOpsz;
+        final float startWdth = lead.currentWdth;
+        final float startRond = lead.currentRond;
+        final int startColor = lead.currentColor;
+        final long[] lastResolvedKey = {Long.MIN_VALUE};
+        final Typeface[] lastResolvedTypeface = {lead.currentTypeface};
+        ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
+        anim.setDuration(style.durationMillis());
+        if (interpolator != null) {
+            anim.setInterpolator(interpolator);
+        }
+        anim.addUpdateListener(updated -> {
+            float fraction = (Float) updated.getAnimatedValue();
+            float snappedFontFraction = snapMorphStepFraction(fraction);
+            float wght = startWght + (targetWght - startWght) * snappedFontFraction;
+            float opsz = startOpsz + (targetOpsz - startOpsz) * snappedFontFraction;
+            float wdth = startWdth + (targetWdth - startWdth) * snappedFontFraction;
+            float rond = startRond + (targetRond - startRond) * snappedFontFraction;
+            int color = interpolateArgb(startColor, targetColor, fraction);
+            long packedKey = packQuantizedVariationKey(wght, opsz, wdth, rond);
+            Typeface typeface;
+            if (packedKey == lastResolvedKey[0] && lastResolvedTypeface[0] != null) {
+                typeface = lastResolvedTypeface[0];
+            } else {
+                typeface = resolveVariantTypeface(packedKey, wght, opsz, wdth, rond);
+                lastResolvedKey[0] = packedKey;
+                lastResolvedTypeface[0] = typeface;
+            }
+            for (int i = 0; i < bridges.size(); i++) {
+                Bridge b = bridges.get(i);
+                if (b != null) {
+                    b.applyResolvedSelfContainedState(
+                            wght, opsz, wdth, rond, color, packedKey, typeface);
+                }
+            }
+        });
+        sharedGroupAnimator = anim;
+        anim.start();
+        return true;
     }
 
     private Typeface buildVariantTypeface(String variation) {
@@ -465,6 +662,25 @@ final class PixelClockRomTextAnimatorRuntime {
         }
     }
 
+    static float snapMorphStepFraction(float fraction) {
+        float clamped = Math.max(0f, Math.min(1f, fraction));
+        return Math.round(clamped * SELF_CONTAINED_MORPH_STEPS)
+                / (float) SELF_CONTAINED_MORPH_STEPS;
+    }
+
+    static long packQuantizedVariationKey(float wght, float opsz, float wdth, float rond) {
+        int qWght = Math.max(100, Math.min(900,
+                Math.round(wght / SELF_CONTAINED_WGHT_STEP) * SELF_CONTAINED_WGHT_STEP));
+        int qOpsz = Math.max(12, Math.min(144,
+                Math.round(opsz / SELF_CONTAINED_OPSZ_STEP) * SELF_CONTAINED_OPSZ_STEP));
+        int qWdth = Math.max(75, Math.min(125, Math.round(wdth)));
+        int qRond = Math.max(0, Math.min(100, Math.round(rond)));
+        return ((long) qWght << 40)
+                | ((long) qOpsz << 24)
+                | ((long) qWdth << 12)
+                | (long) qRond;
+    }
+
     static String quantizeVariation(float wght, float opsz) {
         return quantizeVariation(wght, opsz, 100f, 100f);
     }
@@ -518,7 +734,7 @@ final class PixelClockRomTextAnimatorRuntime {
         private float currentRond = 100f;
         private int currentColor = Color.WHITE;
         private Typeface currentTypeface;
-        private String currentQuantizedKey;
+        private long currentPackedKey = Long.MIN_VALUE;
 
         private Bridge(Object animator, Constructor<?> styleConstructor,
                 Constructor<?> animationConstructor, Method drawMethod, Method updateLayoutMethod,
@@ -605,6 +821,13 @@ final class PixelClockRomTextAnimatorRuntime {
             setStyle(style, interpolator, null);
         }
 
+        void cancelLocalAnimator() {
+            if (valueAnimator != null) {
+                valueAnimator.cancel();
+                valueAnimator = null;
+            }
+        }
+
         void setStyle(PixelClockFontPolicy.MorphStyleSpec style, TimeInterpolator interpolator,
                 final Runnable onComplete) {
             if (selfRuntime == null) {
@@ -622,15 +845,13 @@ final class PixelClockRomTextAnimatorRuntime {
                 }
                 return;
             }
+            selfRuntime.cancelSharedGroupAnimation();
             float targetWght = parseAxis(style.variation(), "wght", currentWght);
             float targetOpsz = parseAxis(style.variation(), "opsz", currentOpsz);
             float targetWdth = parseAxis(style.variation(), "wdth", currentWdth);
             float targetRond = parseAxis(style.variation(), "ROND", currentRond);
             int targetColor = style.color();
-            if (valueAnimator != null) {
-                valueAnimator.cancel();
-                valueAnimator = null;
-            }
+            cancelLocalAnimator();
             if (!initialized || !style.animate() || style.durationMillis() <= 0L) {
                 initialized = true;
                 applySelfContainedState(targetWght, targetOpsz, targetWdth, targetRond, targetColor);
@@ -651,10 +872,11 @@ final class PixelClockRomTextAnimatorRuntime {
             }
             anim.addUpdateListener(updated -> {
                 float fraction = (Float) updated.getAnimatedValue();
-                float wght = startWght + (targetWght - startWght) * fraction;
-                float opsz = startOpsz + (targetOpsz - startOpsz) * fraction;
-                float wdth = startWdth + (targetWdth - startWdth) * fraction;
-                float rond = startRond + (targetRond - startRond) * fraction;
+                float snappedFontFraction = snapMorphStepFraction(fraction);
+                float wght = startWght + (targetWght - startWght) * snappedFontFraction;
+                float opsz = startOpsz + (targetOpsz - startOpsz) * snappedFontFraction;
+                float wdth = startWdth + (targetWdth - startWdth) * snappedFontFraction;
+                float rond = startRond + (targetRond - startRond) * snappedFontFraction;
                 int color = interpolateArgb(startColor, targetColor, fraction);
                 applySelfContainedState(wght, opsz, wdth, rond, color);
             });
@@ -681,17 +903,25 @@ final class PixelClockRomTextAnimatorRuntime {
 
         private void applySelfContainedState(float wght, float opsz, float wdth, float rond,
                 int color) {
+            long packedKey = packQuantizedVariationKey(wght, opsz, wdth, rond);
+            Typeface resolved = packedKey == currentPackedKey && currentTypeface != null
+                    ? currentTypeface
+                    : selfRuntime.resolveVariantTypeface(packedKey, wght, opsz, wdth, rond);
+            applyResolvedSelfContainedState(wght, opsz, wdth, rond, color, packedKey, resolved);
+        }
+
+        void applyResolvedSelfContainedState(float wght, float opsz, float wdth, float rond,
+                int color, long packedKey, Typeface resolvedTypeface) {
+            boolean visualChanged = packedKey != currentPackedKey || color != currentColor
+                    || currentTypeface != resolvedTypeface;
             currentWght = wght;
             currentOpsz = opsz;
             currentWdth = wdth;
             currentRond = rond;
             currentColor = color;
-            String key = quantizeVariation(wght, opsz, wdth, rond);
-            if (!key.equals(currentQuantizedKey)) {
-                currentQuantizedKey = key;
-                currentTypeface = selfRuntime.resolveVariantTypeface(key);
-            }
-            if (hostView != null) {
+            currentPackedKey = packedKey;
+            currentTypeface = resolvedTypeface;
+            if (visualChanged && hostView != null) {
                 hostView.invalidate();
             }
         }
