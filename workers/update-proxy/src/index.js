@@ -51,13 +51,15 @@ async function fetchViaWebAndRaw() {
     { headers: { "User-Agent": "PixelAOD-UpdateProxy/1.0" } }
   );
   if (changelogResp.ok) {
-    const changelog = await changelogResp.text();
+    const changelog = (await changelogResp.text()).replace(/\r\n/g, "\n");
     const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const sectionRe = new RegExp(`^## \\[${escaped}\\](?:\\s*-\\s*(\\d{4}-\\d{2}-\\d{2}))?[^\\n]*\\n([\\s\\S]*?)(?=^## \\[|$)`, "m");
-    const m = changelog.match(sectionRe);
-    if (m) {
-      publishedAt = m[1] ? `${m[1]}T00:00:00Z` : "";
-      body = m[2].trim();
+    const headerRe = new RegExp(`^## \\[${escaped}\\](?:\\s*-\\s*(\\d{4}-\\d{2}-\\d{2}))?[^\\n]*\\n`, "m");
+    const hm = headerRe.exec(changelog);
+    if (hm) {
+      publishedAt = hm[1] ? `${hm[1]}T00:00:00Z` : "";
+      const start = hm.index + hm[0].length;
+      const nextIdx = changelog.indexOf("\n## [", start);
+      body = (nextIdx >= 0 ? changelog.slice(start, nextIdx) : changelog.slice(start)).trim();
     }
   }
 

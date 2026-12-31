@@ -18,6 +18,7 @@ screenshots/
 # Local checkpoints, test artifacts and secrets (never commit)
 .local/
 /reference/
+.wrangler/
 
 # Local signing keystores (never commit)
 *.jks
