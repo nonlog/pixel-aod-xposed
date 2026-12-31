@@ -606,11 +606,41 @@ final class WorkshopDirectDozePolicy {
     }
 
     static boolean shouldSkipRedundantSleepNotificationPoll(
-            boolean hasCachedNotifications, long lastSyncUptimeMs, long nowUptimeMs) {
-        if (!hasCachedNotifications || lastSyncUptimeMs <= 0L || nowUptimeMs < lastSyncUptimeMs) {
+            boolean hasCachedNotifications,
+            boolean listenerSynced,
+            long lastSyncUptimeMs,
+            long nowUptimeMs) {
+        if (!hasCachedNotifications) {
+            return false;
+        }
+        if (listenerSynced) {
+            return true;
+        }
+        if (lastSyncUptimeMs <= 0L || nowUptimeMs < lastSyncUptimeMs) {
             return false;
         }
         return (nowUptimeMs - lastSyncUptimeMs) < SLEEP_NOTIFICATION_CACHE_FRESH_MILLIS;
+    }
+
+    static boolean shouldDefer2001MaskAnimStartUntilFirstFrame(
+            boolean moduleEnabled,
+            boolean customAodEnabled,
+            boolean maskSuppressedInSession,
+            int aodProcessType,
+            int animType,
+            boolean windowAlreadyShown,
+            boolean interactive,
+            boolean proximityBlocked,
+            boolean nativeAodEligible,
+            boolean ambientDenied,
+            boolean alreadyDeferredInSession) {
+        return moduleEnabled && customAodEnabled && maskSuppressedInSession
+                && aodProcessType == PROCESS_TYPE_WORKSHOP_NORMAL
+                && animType == 1
+                && !windowAlreadyShown
+                && !interactive && !proximityBlocked
+                && nativeAodEligible && !ambientDenied
+                && !alreadyDeferredInSession;
     }
 
     private static int clampBrightness255(int level) {

@@ -700,16 +700,48 @@ public class WorkshopDirectDozePolicyTest {
     }
 
     @Test
-    public void skipsRedundantSleepNotificationPollWithinFreshCacheWindow() {
+    public void skipsRedundantSleepNotificationPollWhenListenerSyncedOrCacheFresh() {
         assertFalse(WorkshopDirectDozePolicy.shouldSkipRedundantSleepNotificationPoll(
-                false, 1000L, 1200L));
-        assertFalse(WorkshopDirectDozePolicy.shouldSkipRedundantSleepNotificationPoll(
-                true, 0L, 1200L));
+                false, true, 1000L, 1200L));
+        // When listener is synced and cache is populated, defer even after 1500ms.
         assertTrue(WorkshopDirectDozePolicy.shouldSkipRedundantSleepNotificationPoll(
-                true, 1000L, 1000L));
-        assertTrue(WorkshopDirectDozePolicy.shouldSkipRedundantSleepNotificationPoll(
-                true, 1000L, 2499L));
+                true, true, 1000L, 90_000L));
+        // When listener is not yet synced, fall back to fresh-cache window.
         assertFalse(WorkshopDirectDozePolicy.shouldSkipRedundantSleepNotificationPoll(
-                true, 1000L, 2500L));
+                true, false, 0L, 1200L));
+        assertTrue(WorkshopDirectDozePolicy.shouldSkipRedundantSleepNotificationPoll(
+                true, false, 1000L, 2499L));
+        assertFalse(WorkshopDirectDozePolicy.shouldSkipRedundantSleepNotificationPoll(
+                true, false, 1000L, 2500L));
+    }
+
+    @Test
+    public void defers2001MaskAnimStartOnlyOnceForUnshownDesktopWindow() {
+        assertTrue(WorkshopDirectDozePolicy.shouldDefer2001MaskAnimStartUntilFirstFrame(
+                true, true, true,
+                WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_NORMAL, 1,
+                false, false, false, true, false, false));
+        // Never defer twice in the same session (replayed call must run immediately).
+        assertFalse(WorkshopDirectDozePolicy.shouldDefer2001MaskAnimStartUntilFirstFrame(
+                true, true, true,
+                WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_NORMAL, 1,
+                false, false, false, true, false, true));
+        // Never defer when window is already shown, or for 2002 lockscreen, or non-dimming type.
+        assertFalse(WorkshopDirectDozePolicy.shouldDefer2001MaskAnimStartUntilFirstFrame(
+                true, true, true,
+                WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_NORMAL, 1,
+                true, false, false, true, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldDefer2001MaskAnimStartUntilFirstFrame(
+                true, true, true,
+                WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_OFF_AFTER_DREAMING, 1,
+                false, false, false, true, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldDefer2001MaskAnimStartUntilFirstFrame(
+                true, true, true,
+                WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_NORMAL, 0,
+                false, false, false, true, false, false));
+        assertFalse(WorkshopDirectDozePolicy.shouldDefer2001MaskAnimStartUntilFirstFrame(
+                true, true, true,
+                WorkshopDirectDozePolicy.PROCESS_TYPE_WORKSHOP_NORMAL, 1,
+                false, true, false, true, false, false));
     }
 }

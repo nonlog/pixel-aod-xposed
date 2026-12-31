@@ -340,8 +340,10 @@ final class PixelAodHook {
             new WeakReference<>(null);
     private static volatile boolean lockscreenStackHiddenForAod;
     private static volatile long lastWakeFromDozeUptimeMs = -1L;
+    private static volatile boolean notificationListenerSynced;
     private static volatile long lastNotificationListenerSyncUptimeMs;
     private static volatile int cachedOplusBackgroundMaskResId = -1;
+    private static volatile int workshopMaskAnimStartDeferredSessionGen = -1;
 
     private PixelAodHook() {
     }
@@ -1652,13 +1654,16 @@ final class PixelAodHook {
                     }
                 }
             }
+            notificationListenerSynced = true;
             lastNotificationListenerSyncUptimeMs = SystemClock.uptimeMillis();
             PixelAodClockView.setActiveNotifications(notifications, source);
             PixelAodClockView.setMediaNotificationCandidates(notifications, source);
-            PixelAodLog.log("captured active notifications from " + source
-                    + " count=" + notifications.length
-                    + " trace=" + PixelAodClockView.currentAodTraceId()
-                    + " state={" + PixelAodClockView.describeAodState(null) + "}");
+            if (PixelAodLog.isDebugEnabled()) {
+                PixelAodLog.log("captured active notifications from " + source
+                        + " count=" + notifications.length
+                        + " trace=" + PixelAodClockView.currentAodTraceId()
+                        + " state={" + PixelAodClockView.describeAodState(null) + "}");
+            }
         } catch (Throwable t) {
             PixelAodLog.log("failed to capture active notifications from " + source, t);
         }
@@ -1673,12 +1678,14 @@ final class PixelAodHook {
             }
             lastNotificationListenerSyncUptimeMs = SystemClock.uptimeMillis();
             scheduleCachedNotificationSnapshotRefresh(source);
-            PixelAodLog.log("cached notification from " + source
-                    + " pkg=" + sbn.getPackageName()
-                    + " key=" + sbn.getKey()
-                    + " count=" + cacheSize
-                    + " trace=" + PixelAodClockView.currentAodTraceId()
-                    + " state={" + PixelAodClockView.describeAodState(null) + "}");
+            if (PixelAodLog.isDebugEnabled()) {
+                PixelAodLog.log("cached notification from " + source
+                        + " pkg=" + sbn.getPackageName()
+                        + " key=" + sbn.getKey()
+                        + " count=" + cacheSize
+                        + " trace=" + PixelAodClockView.currentAodTraceId()
+                        + " state={" + PixelAodClockView.describeAodState(null) + "}");
+            }
             maybeScheduleFlashlightNotificationRefresh(sbn, source, "posted");
         } catch (Throwable t) {
             PixelAodLog.log("failed to cache notification from " + source, t);
@@ -2369,10 +2376,11 @@ final class PixelAodHook {
                     hasCached = !NOTIFICATION_CACHE.isEmpty();
                 }
                 if (WorkshopDirectDozePolicy.shouldSkipRedundantSleepNotificationPoll(
-                        hasCached, lastNotificationListenerSyncUptimeMs,
+                        hasCached, notificationListenerSynced,
+                        lastNotificationListenerSyncUptimeMs,
                         SystemClock.uptimeMillis())) {
                     MAIN.postDelayed(() -> refreshNotificationsFromLastListener(
-                            source + "#deferred"), 180L);
+                            source + "#deferred"), 320L);
                 } else {
                     refreshNotificationsFromLastListener(source);
                 }
@@ -4255,6 +4263,34 @@ final class PixelAodHook {
         }
     }
 
+    private static int readOplusIntField(Object receiver, String fieldName, int fallback) {
+        if (receiver == null) {
+            return fallback;
+        }
+        try {
+            Object result = ModernHookBridge.getObjectField(receiver, fieldName);
+            return result instanceof Integer ? (Integer) result : fallback;
+        } catch (Throwable ignored) {
+            return fallback;
+        }
+    }
+
+    private static boolean readOplusWindowAlreadyShown(Class<?> displayUtilClass, Context context) {
+        if (displayUtilClass == null || context == null) {
+            return false;
+        }
+        try {
+            Method getInstance = ModernHookBridge.findMethod(
+                    displayUtilClass, "getInstance", Context.class);
+            Object util = getInstance.invoke(null, context);
+            if (util != null) {
+                return readOplusBooleanField(util, "mWindowAlreadyShown", false);
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
     private static boolean readOplusBooleanField(Object receiver, String fieldName,
             boolean fallback) {
         if (receiver == null) {
@@ -4399,6 +4435,71 @@ final class PixelAodHook {
                     }
                 });
             }
+            ModernHookBridge.hookBefore(maskAnimClass, "startAodMaskAnim", param -> {
+                Object controller = param.thisObject;
+                if (controller == null || !isWorkshopMaskSuppressedInSession()) {
+                    return;
+                }
+                Context context = resolveOplusHookContext(controller, null);
+                if (context == null) {
+                    return;
+                }
+                int sessionGen = workshopSessionGeneration;
+                boolean alreadyDeferred = workshopMaskAnimStartDeferredSessionGen == sessionGen;
+                int animType = readOplusIntField(controller, "mAODMaskAnimType", -1);
+                boolean windowAlreadyShown = readOplusWindowAlreadyShown(
+                        resolvedDisplayUtilClass, context);
+                boolean moduleEnabled = PixelAodSettings.getBoolean(
+                        context, PixelAodSettings.KEY_MODULE_ENABLED, true);
+                boolean customAodEnabled = PixelAodSettings.getBoolean(
+                        context, PixelAodSettings.KEY_CUSTOM_AOD, true);
+                int processType = readOplusAodProcessType(resolvedDisplayUtilClass, context);
+                boolean interactive = PixelAodClockView.isDeviceInteractive(context);
+                boolean proximityBlocked = PixelAodClockView.isPocketGuardActive();
+                NativeAodAvailabilityAdapter.Decision nativeAod =
+                        NativeAodAvailabilityAdapter.read(context, true);
+                boolean nativeAodEligible =
+                        nativeAod.configuredEligible && nativeAod.scheduleWindowEligible;
+                boolean ambientDenied =
+                        PixelAodRuntimeState.vendorAmbientSuppressionSnapshot().baseAodDenied();
+                if (!WorkshopDirectDozePolicy.shouldDefer2001MaskAnimStartUntilFirstFrame(
+                        moduleEnabled, customAodEnabled, true, processType, animType,
+                        windowAlreadyShown, interactive, proximityBlocked,
+                        nativeAodEligible, ambientDenied, alreadyDeferred)) {
+                    return;
+                }
+                Object rawMask = null;
+                try {
+                    rawMask = ModernHookBridge.getObjectField(controller, "mAODMask");
+                } catch (Throwable ignored) {
+                }
+                if (!(rawMask instanceof View)) {
+                    return;
+                }
+                View maskView = (View) rawMask;
+                workshopMaskAnimStartDeferredSessionGen = sessionGen;
+                param.setResult(null);
+                final java.util.concurrent.atomic.AtomicBoolean replayed =
+                        new java.util.concurrent.atomic.AtomicBoolean(false);
+                Runnable replay = () -> {
+                    if (!replayed.compareAndSet(false, true)) {
+                        return;
+                    }
+                    if (workshopSessionGeneration != sessionGen
+                            || PixelAodClockView.isDeviceInteractive(context)) {
+                        return;
+                    }
+                    try {
+                        ModernHookBridge.callMethod(controller, "startAodMaskAnim");
+                    } catch (Throwable t) {
+                        PixelAodLog.log("failed to replay deferred 2001 startAodMaskAnim", t);
+                    }
+                };
+                maskView.postOnAnimation(replay);
+                MAIN.postDelayed(replay, 48L);
+                PixelAodLog.i("deferred 2001 startAodMaskAnim to first VSYNC frame"
+                        + " sessionGen=" + sessionGen);
+            });
             maskHooked = true;
         } catch (Throwable t) {
             PixelAodLog.log("failed to hook OplusAODMaskAnimController#addMaskOffForRealAodAnimation",
