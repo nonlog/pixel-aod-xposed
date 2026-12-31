@@ -83,7 +83,7 @@ async function fetchViaWebAndRaw() {
 
 async function fetchLatestRelease(env) {
   const cache = caches.default;
-  const cacheKey = new Request("https://pixelaod-cache.internal/releases/latest.json");
+  const cacheKey = new Request("https://pixelaod-cache.internal/releases/latest-v2.json");
   const cached = await cache.match(cacheKey);
   if (cached) {
     return cached;
