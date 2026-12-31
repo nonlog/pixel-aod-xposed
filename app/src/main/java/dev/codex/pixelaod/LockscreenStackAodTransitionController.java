@@ -62,6 +62,8 @@ final class LockscreenStackAodTransitionController {
     private static boolean sleepAodSettled;
     private static boolean wakeHeadStartScheduled;
     private static boolean wakeTransitionReady;
+    private static boolean wakingFromScreenOff;
+    private static boolean offToLockscreenTransitionObserved;
     private static boolean directGoneActive;
     private static volatile boolean applyingInternal;
 
@@ -111,6 +113,13 @@ final class LockscreenStackAodTransitionController {
         return mode;
     }
 
+    static boolean isManagingStackHidden() {
+        LockscreenStackAodTransitionPolicy.Mode m = mode;
+        return m == LockscreenStackAodTransitionPolicy.Mode.AOD_HIDDEN
+                || m == LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD
+                || m == LockscreenStackAodTransitionPolicy.Mode.SLEEP_BLUR_RELEASE;
+    }
+
     static boolean shouldBlockExternalVisible(boolean legacySuppressNow) {
         return LockscreenStackAodTransitionPolicy.shouldBlockExternalVisible(
                 mode, legacySuppressNow);
@@ -156,6 +165,8 @@ final class LockscreenStackAodTransitionController {
             directGoneActive = false;
             wakeHeadStartScheduled = false;
             wakeTransitionReady = false;
+            wakingFromScreenOff = false;
+            offToLockscreenTransitionObserved = false;
             sleepAodSettled = !fromLockscreen;
 
             if (target != null && mode == LockscreenStackAodTransitionPolicy.Mode.IDLE) {
@@ -257,6 +268,9 @@ final class LockscreenStackAodTransitionController {
             final int gen = generation;
             wakeHeadStartScheduled = false;
             wakeTransitionReady = false;
+            wakingFromScreenOff = !PixelAodClockView.isAodActive()
+                    && !PixelStandaloneAodHostController.isEarlyEntryActive();
+            offToLockscreenTransitionObserved = false;
             savedBaseAlpha = 1.0f;
 
             if (!LockscreenStackAodTransitionPolicy.shouldHoldOnWakeStart(mode, aodSettled)) {
@@ -272,13 +286,16 @@ final class LockscreenStackAodTransitionController {
             phaseStartUptimeMs = SystemClock.uptimeMillis();
             currentMultiplier = 0.0f;
             enforceHiddenIfNeeded(target);
+            long maxWaitMs = LockscreenStackAodTransitionPolicy.resolveWakeHoldMaxWaitMillis(
+                    wakingFromScreenOff);
             PixelAodLog.i("holding lockscreen notification stack for wallpaper wake"
                     + " authUi=" + isBiometricWakeBlocked()
                     + " fpTouch=" + PixelAodHook.isWorkshopFpTouchDown()
+                    + " fromScreenOff=" + wakingFromScreenOff
+                    + " maxWaitMs=" + maxWaitMs
                     + " reason=" + reason);
 
-            MAIN.postDelayed(() -> onWakeHoldMaxWaitTick(gen, target),
-                    LockscreenStackAodTransitionPolicy.WAKE_HOLD_MAX_WAIT_MILLIS);
+            MAIN.postDelayed(() -> onWakeHoldMaxWaitTick(gen, target), maxWaitMs);
             MAIN.postDelayed(() -> onWakeSafetyRestoreTick(gen, target),
                     LockscreenStackAodTransitionPolicy.WAKE_SAFETY_RESTORE_MILLIS);
         });
@@ -300,7 +317,8 @@ final class LockscreenStackAodTransitionController {
                 enforceHiddenIfNeeded(target);
                 return;
             }
-            if (PixelAodClockView.isAodActive() && !wakeTransitionReady) {
+            if ((PixelAodClockView.isAodActive() || offToLockscreenTransitionObserved)
+                    && !wakeTransitionReady) {
                 enforceHiddenIfNeeded(target);
                 return;
             }
@@ -393,6 +411,46 @@ final class LockscreenStackAodTransitionController {
                     enforceHiddenIfNeeded(target);
                     return;
                 }
+            }
+            if (LockscreenStackAodTransitionPolicy.isOffToLockscreenTransition(fromName, toName)) {
+                boolean authUiActive = isBiometricWakeBlocked();
+                boolean fpTouchDown = PixelAodHook.isWorkshopFpTouchDown();
+                boolean displayOn = PixelAodHook.isPrimaryDisplayStateOn(ctx);
+                if (mode == LockscreenStackAodTransitionPolicy.Mode.AOD_HIDDEN
+                        && ("STARTED".equalsIgnoreCase(phaseName)
+                                || "RUNNING".equalsIgnoreCase(phaseName))) {
+                    onStartedWakingUp(ctx, target, "off-to-lockscreen:" + phaseName);
+                }
+                if (mode == LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD) {
+                    wakingFromScreenOff = true;
+                    offToLockscreenTransitionObserved = true;
+                    if (LockscreenStackAodTransitionPolicy.shouldTriggerWakeRevealFromOffToLockscreen(
+                            mode,
+                            directGoneActive,
+                            fromName,
+                            toName,
+                            transitionValue,
+                            phaseName,
+                            authUiActive,
+                            fpTouchDown,
+                            displayOn)) {
+                        boolean interactive = ctx == null
+                                || PixelAodClockView.isDeviceInteractive(ctx);
+                        if (!interactive) {
+                            enforceHiddenIfNeeded(target);
+                            return;
+                        }
+                        wakeTransitionReady = true;
+                        beginWakeFadeInternal(
+                                target,
+                                LockscreenStackAodTransitionPolicy.WAKE_START_ALPHA,
+                                LockscreenStackAodTransitionPolicy.WAKE_FADE_DURATION_MILLIS,
+                                "off-to-lockscreen-progress:" + transitionValue);
+                        return;
+                    }
+                    enforceHiddenIfNeeded(target);
+                }
+                return;
             }
             if (progressSnapshot == null || !progressSnapshot.reliable) {
                 return;
@@ -571,7 +629,7 @@ final class LockscreenStackAodTransitionController {
                     LockscreenStackAodTransitionPolicy.WAKE_START_ALPHA,
                     LockscreenStackAodTransitionPolicy.WAKE_FADE_DURATION_MILLIS,
                     "wallpaper-head-start:" + reason);
-        }, LockscreenStackAodTransitionPolicy.WAKE_WALLPAPER_HEAD_START_MILLIS);
+        }, LockscreenStackAodTransitionPolicy.resolveWakeHeadStartMillis(wakingFromScreenOff));
     }
 
     private static void beginWakeFadeInternal(

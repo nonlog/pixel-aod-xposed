@@ -26,7 +26,9 @@ final class LockscreenStackAodTransitionPolicy {
     static final long SLEEP_BLUR_RELEASE_SAFETY_MILLIS = 50L;
 
     static final long WAKE_WALLPAPER_HEAD_START_MILLIS = 55L;
+    static final long WAKE_FROM_SCREEN_OFF_HEAD_START_MILLIS = 180L;
     static final long WAKE_HOLD_MAX_WAIT_MILLIS = 205L;
+    static final long WAKE_FROM_SCREEN_OFF_MAX_WAIT_MILLIS = 340L;
     static final long WAKE_FADE_DURATION_MILLIS = 280L;
     static final long WAKE_RAPID_REVERSE_DURATION_MILLIS = 120L;
     static final long WAKE_SAFETY_RESTORE_MILLIS = 700L;
@@ -35,6 +37,7 @@ final class LockscreenStackAodTransitionPolicy {
     static final float BLUR_RELEASE_DRAW_ALPHA = 0.008f;
     static final float WAKE_START_ALPHA = 0.015f;
     static final float LEAVING_AMBIENT_IMMEDIATE_REVEAL_PROGRESS = 0.16f;
+    static final float OFF_TO_LOCKSCREEN_IMMEDIATE_REVEAL_PROGRESS = 0.30f;
 
     private LockscreenStackAodTransitionPolicy() {
     }
@@ -175,6 +178,55 @@ final class LockscreenStackAodTransitionPolicy {
         float t = clamp01((float) elapsedMillis / (float) durationMillis);
         float smooth = t * t * (3.0f - 2.0f * t);
         return clamp01(start + ((1.0f - start) * smooth));
+    }
+
+    static long resolveWakeHeadStartMillis(boolean wakingFromScreenOff) {
+        return wakingFromScreenOff
+                ? WAKE_FROM_SCREEN_OFF_HEAD_START_MILLIS
+                : WAKE_WALLPAPER_HEAD_START_MILLIS;
+    }
+
+    static long resolveWakeHoldMaxWaitMillis(boolean wakingFromScreenOff) {
+        return wakingFromScreenOff
+                ? WAKE_FROM_SCREEN_OFF_MAX_WAIT_MILLIS
+                : WAKE_HOLD_MAX_WAIT_MILLIS;
+    }
+
+    static boolean isOffToLockscreenTransition(String fromName, String toName) {
+        return fromName != null && toName != null
+                && "OFF".equalsIgnoreCase(fromName.trim())
+                && "LOCKSCREEN".equalsIgnoreCase(toName.trim());
+    }
+
+    static boolean shouldTriggerWakeRevealFromOffToLockscreen(
+            Mode currentMode,
+            boolean directGoneActive,
+            String fromName,
+            String toName,
+            float transitionProgress,
+            String phaseName,
+            boolean biometricAuthUiActive,
+            boolean fpTouchDown,
+            boolean displayOn) {
+        if (currentMode != Mode.WAKE_HOLD || directGoneActive) {
+            return false;
+        }
+        if (shouldDeferWakeReveal(biometricAuthUiActive, fpTouchDown, displayOn)) {
+            return false;
+        }
+        if (!isOffToLockscreenTransition(fromName, toName)) {
+            return false;
+        }
+        if ("FINISHED".equalsIgnoreCase(phaseName)) {
+            return true;
+        }
+        return isFinite(transitionProgress)
+                && transitionProgress >= OFF_TO_LOCKSCREEN_IMMEDIATE_REVEAL_PROGRESS;
+    }
+
+    static boolean shouldSuppressWorkshopNotificationFloatUp(
+            boolean moduleEnabled, boolean customAodOrLockscreenClockEnabled) {
+        return moduleEnabled && customAodOrLockscreenClockEnabled;
     }
 
     static boolean shouldBlockExternalVisible(Mode mode, boolean legacySuppressNow) {

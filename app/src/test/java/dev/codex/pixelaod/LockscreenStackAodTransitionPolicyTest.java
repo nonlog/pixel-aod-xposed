@@ -149,6 +149,49 @@ public class LockscreenStackAodTransitionPolicyTest {
     }
 
     @Test
+    public void usesLongerHeadStartAndProgressGateForOffToLockscreenWake() {
+        assertEquals(
+                LockscreenStackAodTransitionPolicy.WAKE_WALLPAPER_HEAD_START_MILLIS,
+                LockscreenStackAodTransitionPolicy.resolveWakeHeadStartMillis(false));
+        assertEquals(
+                LockscreenStackAodTransitionPolicy.WAKE_FROM_SCREEN_OFF_HEAD_START_MILLIS,
+                LockscreenStackAodTransitionPolicy.resolveWakeHeadStartMillis(true));
+        assertEquals(
+                LockscreenStackAodTransitionPolicy.WAKE_HOLD_MAX_WAIT_MILLIS,
+                LockscreenStackAodTransitionPolicy.resolveWakeHoldMaxWaitMillis(false));
+        assertEquals(
+                LockscreenStackAodTransitionPolicy.WAKE_FROM_SCREEN_OFF_MAX_WAIT_MILLIS,
+                LockscreenStackAodTransitionPolicy.resolveWakeHoldMaxWaitMillis(true));
+
+        assertTrue(LockscreenStackAodTransitionPolicy.isOffToLockscreenTransition(
+                "OFF", "LOCKSCREEN"));
+        assertFalse(LockscreenStackAodTransitionPolicy.isOffToLockscreenTransition(
+                "DOZING", "LOCKSCREEN"));
+
+        // Hold hidden below 0.30f so lockscreen wallpaper/clock leads notifications.
+        assertFalse(LockscreenStackAodTransitionPolicy.shouldTriggerWakeRevealFromOffToLockscreen(
+                LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD,
+                false, "OFF", "LOCKSCREEN", 0.20f, "RUNNING", false, false, true));
+        assertTrue(LockscreenStackAodTransitionPolicy.shouldTriggerWakeRevealFromOffToLockscreen(
+                LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD,
+                false, "OFF", "LOCKSCREEN", 0.30f, "RUNNING", false, false, true));
+        assertTrue(LockscreenStackAodTransitionPolicy.shouldTriggerWakeRevealFromOffToLockscreen(
+                LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD,
+                false, "OFF", "LOCKSCREEN", 0.0f, "FINISHED", false, false, true));
+        // Still blocked when display is not ON or biometric auth is active.
+        assertFalse(LockscreenStackAodTransitionPolicy.shouldTriggerWakeRevealFromOffToLockscreen(
+                LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD,
+                false, "OFF", "LOCKSCREEN", 0.50f, "RUNNING", false, false, false));
+        assertFalse(LockscreenStackAodTransitionPolicy.shouldTriggerWakeRevealFromOffToLockscreen(
+                LockscreenStackAodTransitionPolicy.Mode.WAKE_HOLD,
+                false, "OFF", "LOCKSCREEN", 0.50f, "RUNNING", true, false, true));
+        assertTrue(LockscreenStackAodTransitionPolicy.shouldSuppressWorkshopNotificationFloatUp(
+                true, true));
+        assertFalse(LockscreenStackAodTransitionPolicy.shouldSuppressWorkshopNotificationFloatUp(
+                false, true));
+    }
+
+    @Test
     public void wakeFadeEasesSmoothlyFromNearZeroToFullOpacity() {
         long duration = LockscreenStackAodTransitionPolicy.WAKE_FADE_DURATION_MILLIS;
         float start = LockscreenStackAodTransitionPolicy.computeWakeFadeMultiplier(

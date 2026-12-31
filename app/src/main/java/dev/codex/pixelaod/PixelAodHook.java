@@ -5135,6 +5135,33 @@ final class PixelAodHook {
         }
         boolean kgdMaskSyncHooked = false;
         try {
+            Class<?> animParamsClass = ModernHookBridge.findClass(
+                    "com.oplus.systemui.keyguard.anim.OplusKgdAnimParams", classLoader);
+            ModernHookBridge.hookBefore(
+                    animParamsClass, "getNotificationWorkShopFadeInTranslationY", param -> {
+                        Context context = systemUiContext;
+                        if (context == null) {
+                            return;
+                        }
+                        boolean moduleEnabled = PixelAodSettings.getBoolean(
+                                context, PixelAodSettings.KEY_MODULE_ENABLED, true);
+                        boolean customAodEnabled = PixelAodSettings.getBoolean(
+                                context, PixelAodSettings.KEY_CUSTOM_AOD, true);
+                        boolean lockscreenClockEnabled = PixelAodSettings.getBoolean(
+                                context, PixelAodSettings.KEY_LOCKSCREEN_CLOCK, true);
+                        if (LockscreenStackAodTransitionPolicy
+                                .shouldSuppressWorkshopNotificationFloatUp(
+                                        moduleEnabled,
+                                        customAodEnabled || lockscreenClockEnabled)) {
+                            param.setResult(0);
+                        }
+                    });
+            PixelAodLog.i("hooked OplusKgdAnimParams#getNotificationWorkShopFadeInTranslationY");
+        } catch (Throwable t) {
+            PixelAodLog.log(
+                    "OplusKgdAnimParams#getNotificationWorkShopFadeInTranslationY hook skipped", t);
+        }
+        try {
             Class<?> kgdMaskInteractorClass = ModernHookBridge.findClass(
                     OPLUS_KGD_MASK_INTERACTOR, classLoader);
             ModernHookBridge.hookAfter(kgdMaskInteractorClass,

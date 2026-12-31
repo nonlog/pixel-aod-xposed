@@ -454,7 +454,12 @@ final class LockscreenStackPositionController {
     }
 
     private static boolean hasVisibleExpandedNotificationRow(ViewGroup stack) {
-        if (stack == null || !stack.isShown() || stack.getAlpha() <= 0.05f) {
+        if (stack == null) {
+            return false;
+        }
+        boolean hiddenByAodTransition =
+                LockscreenStackAodTransitionController.isManagingStackHidden();
+        if (!hiddenByAodTransition && (!stack.isShown() || stack.getAlpha() <= 0.05f)) {
             return false;
         }
         int screenHeight = stack.getResources().getDisplayMetrics().heightPixels;
