@@ -261,12 +261,214 @@ async function handleStats(request, env) {
   });
 }
 
+function renderDashboardHtml() {
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pixel AOD 统计看板</title>
+<style>
+  :root {
+    --bg: #0f1115; --card: #171a21; --border: #262b36;
+    --text: #eceff4; --muted: #8e98a8; --accent: #7aa2f7; --bar: #232a3b;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f5f7fb; --card: #ffffff; --border: #e3e8f0;
+      --text: #161b26; --muted: #606c80; --accent: #2f6feb; --bar: #eef2f8;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text); }
+  .wrap { max-width: 880px; margin: 0 auto; padding: 20px 16px 40px; }
+  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+  h1 { font-size: 20px; margin: 0; font-weight: 650; }
+  .controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  button, select, input {
+    background: var(--card); color: var(--text); border: 1px solid var(--border);
+    border-radius: 10px; padding: 8px 12px; font-size: 13px;
+  }
+  button { cursor: pointer; font-weight: 500; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px; }
+  .kpi-label { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  .kpi-val { font-size: 26px; font-weight: 700; letter-spacing: -0.5px; }
+  .section-title { font-size: 14px; font-weight: 600; margin: 0 0 12px; }
+  .chart { display: flex; align-items: flex-end; gap: 6px; height: 150px; padding-top: 12px; overflow-x: auto; }
+  .bar-col { flex: 1; min-width: 24px; display: flex; flex-direction: column; align-items: center; gap: 6px; height: 100%; justify-content: flex-end; }
+  .bar-val { font-size: 11px; color: var(--muted); }
+  .bar-fill { width: 100%; max-width: 34px; background: var(--accent); border-radius: 6px 6px 2px 2px; min-height: 3px; transition: height .2s; }
+  .bar-lbl { font-size: 10px; color: var(--muted); white-space: nowrap; }
+  .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-top: 16px; }
+  .row { margin-bottom: 10px; }
+  .row-head { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 4px; }
+  .row-track { height: 7px; background: var(--bar); border-radius: 99px; overflow: hidden; }
+  .row-bar { height: 100%; background: var(--accent); border-radius: 99px; }
+  .auth { max-width: 420px; margin: 80px auto; }
+  .auth input { width: 100%; margin: 12px 0; }
+  .err { color: #f7768e; font-size: 13px; margin-top: 8px; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div id="authBox" class="card auth hidden">
+    <h1 style="margin-bottom:6px">Pixel AOD 统计看板</h1>
+    <div class="muted">输入访问令牌后将自动保存在本机浏览器，后续直接打开即可查看。</div>
+    <input id="tokenInput" type="password" placeholder="粘贴访问令牌">
+    <button id="loginBtn" class="primary" style="width:100%">进入看板</button>
+    <div id="authErr" class="err"></div>
+  </div>
+
+  <div id="mainBox" class="hidden">
+    <header>
+      <div>
+        <h1>Pixel AOD 活跃统计</h1>
+        <div id="updatedAt" class="muted"></div>
+      </div>
+      <div class="controls">
+        <select id="daysSelect">
+          <option value="7">近 7 天</option>
+          <option value="14" selected>近 14 天</option>
+          <option value="30">近 30 天</option>
+          <option value="60">近 60 天</option>
+        </select>
+        <button id="refreshBtn" class="primary">刷新</button>
+        <button id="logoutBtn">清除令牌</button>
+      </div>
+    </header>
+
+    <div class="grid">
+      <div class="card"><div class="kpi-label">今日去重活跃 (DAU)</div><div id="kpiToday" class="kpi-val">-</div></div>
+      <div class="card"><div class="kpi-label">周期累计日活人次</div><div id="kpiUnique" class="kpi-val">-</div></div>
+      <div class="card"><div class="kpi-label">周期总检查次数</div><div id="kpiHits" class="kpi-val">-</div></div>
+      <div class="card"><div class="kpi-label">覆盖机型数</div><div id="kpiModels" class="kpi-val">-</div></div>
+    </div>
+
+    <div class="card">
+      <div class="section-title">每日去重活跃趋势</div>
+      <div id="chart" class="chart"></div>
+    </div>
+
+    <div class="cols">
+      <div class="card"><div class="section-title">版本分布</div><div id="listVersions"></div></div>
+      <div class="card"><div class="section-title">机型分布</div><div id="listModels"></div></div>
+      <div class="card"><div class="section-title">Android SDK 分布</div><div id="listSdks"></div></div>
+    </div>
+  </div>
+</div>
+<script>
+const STORAGE_KEY = "pixelaod_stats_token";
+function readHashToken() {
+  const m = location.hash.match(/token=([^&]+)/);
+  if (m) {
+    const t = decodeURIComponent(m[1]).trim();
+    if (t) {
+      localStorage.setItem(STORAGE_KEY, t);
+      history.replaceState(null, "", location.pathname + location.search);
+      return t;
+    }
+  }
+  return localStorage.getItem(STORAGE_KEY) || "";
+}
+function renderBreakdown(el, obj) {
+  const entries = Object.entries(obj || {}).sort((a, b) => b[1] - a[1]);
+  if (!entries.length) { el.innerHTML = '<div class="muted">暂无数据</div>'; return; }
+  const max = entries[0][1] || 1;
+  el.innerHTML = entries.map(([k, v]) => {
+    const pct = Math.max(4, Math.round((v / max) * 100));
+    return '<div class="row"><div class="row-head"><span>' + escapeHtml(k) + '</span><span>' + v + '</span></div>' +
+      '<div class="row-track"><div class="row-bar" style="width:' + pct + '%"></div></div></div>';
+  }).join("");
+}
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+async function loadStats() {
+  const token = localStorage.getItem(STORAGE_KEY) || "";
+  if (!token) {
+    document.getElementById("mainBox").classList.add("hidden");
+    document.getElementById("authBox").classList.remove("hidden");
+    return;
+  }
+  const days = document.getElementById("daysSelect").value;
+  const resp = await fetch("/stats?days=" + encodeURIComponent(days), {
+    headers: { Authorization: "Bearer " + token }
+  });
+  if (resp.status === 401) {
+    localStorage.removeItem(STORAGE_KEY);
+    document.getElementById("mainBox").classList.add("hidden");
+    document.getElementById("authBox").classList.remove("hidden");
+    document.getElementById("authErr").textContent = "令牌无效，请重新输入。";
+    return;
+  }
+  const data = await resp.json();
+  document.getElementById("authBox").classList.add("hidden");
+  document.getElementById("mainBox").classList.remove("hidden");
+  document.getElementById("updatedAt").textContent = "最后刷新：" + new Date().toLocaleString();
+
+  const series = (data.series || []).slice().reverse();
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayRec = series.find(r => r.date === todayStr);
+  document.getElementById("kpiToday").textContent = todayRec ? todayRec.unique : 0;
+  document.getElementById("kpiUnique").textContent = data.totals.sum_daily_unique || 0;
+  document.getElementById("kpiHits").textContent = data.totals.hits || 0;
+  document.getElementById("kpiModels").textContent = Object.keys(data.totals.models || {}).length;
+
+  const chart = document.getElementById("chart");
+  if (!series.length) {
+    chart.innerHTML = '<div class="muted">暂无数据</div>';
+  } else {
+    const maxU = Math.max(...series.map(r => r.unique || 0), 1);
+    chart.innerHTML = series.map(r => {
+      const h = Math.max(4, Math.round(((r.unique || 0) / maxU) * 105));
+      return '<div class="bar-col" title="' + r.date + ' · DAU ' + r.unique + ' / 请求 ' + r.hits + '">' +
+        '<div class="bar-val">' + r.unique + '</div>' +
+        '<div class="bar-fill" style="height:' + h + 'px"></div>' +
+        '<div class="bar-lbl">' + r.date.slice(5) + '</div></div>';
+    }).join("");
+  }
+  renderBreakdown(document.getElementById("listVersions"), data.totals.versions);
+  renderBreakdown(document.getElementById("listModels"), data.totals.models);
+  renderBreakdown(document.getElementById("listSdks"), data.totals.sdks);
+}
+document.getElementById("loginBtn").onclick = () => {
+  const v = document.getElementById("tokenInput").value.trim();
+  if (!v) return;
+  localStorage.setItem(STORAGE_KEY, v);
+  document.getElementById("authErr").textContent = "";
+  loadStats();
+};
+document.getElementById("refreshBtn").onclick = loadStats;
+document.getElementById("daysSelect").onchange = loadStats;
+document.getElementById("logoutBtn").onclick = () => {
+  localStorage.removeItem(STORAGE_KEY);
+  loadStats();
+};
+readHashToken();
+loadStats();
+</script>
+</body>
+</html>`;
+}
+
 export default {
   async fetch(request, env, ctx) {
     if (request.method !== "GET" && request.method !== "HEAD") {
       return new Response("Method Not Allowed", { status: 405 });
     }
     const url = new URL(request.url);
+    if (url.pathname === "/dashboard") {
+      return new Response(renderDashboardHtml(), {
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-store",
+        },
+      });
+    }
     if (url.pathname === "/stats") {
       return handleStats(request, env);
     }
