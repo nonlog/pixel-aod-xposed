@@ -1,0 +1,12 @@
+name = "pixelaod-update-proxy"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[[routes]]
+pattern = "pixelaod.414222.xyz"
+custom_domain = true
+
+[[kv_namespaces]]
+binding = "PIXELAOD_STATS"
+id = "e47bd576a715489cad93aa9f2de4149a"

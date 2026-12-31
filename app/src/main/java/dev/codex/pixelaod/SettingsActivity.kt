@@ -590,7 +590,11 @@ private fun SettingsContent(
             val mainHandler = Handler(Looper.getMainLooper())
             val installedVersion = versionName
             Thread {
-                val result = ModuleUpdatePolicy.checkForUpdates(installedVersion)
+                val result = ModuleUpdatePolicy.checkForUpdates(
+                    installedVersion,
+                    Build.VERSION.SDK_INT,
+                    Build.MODEL ?: ""
+                )
                 mainHandler.post {
                     checkingUpdates = false
                     updateCheckResult = result
@@ -1725,8 +1729,14 @@ private fun SettingsContent(
         } else {
             ""
         }
-        val notes = if (release.body.isNotEmpty()) {
-            release.body
+        val activeLocale = context.resources.configuration.locales.get(0) ?: Locale.getDefault()
+        val preferChinese = activeLocale.language.equals("zh", ignoreCase = true)
+        val formattedNotes = ModuleUpdatePolicy.formatReleaseNotesForDisplay(
+            release.body,
+            preferChinese
+        )
+        val notes = if (formattedNotes.isNotEmpty()) {
+            formattedNotes
         } else {
             stringResource(R.string.dialog_update_no_notes)
         }

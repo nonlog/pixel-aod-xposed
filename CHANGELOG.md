@@ -2,6 +2,34 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-31
+> Compatibility Notice: New Panoramic hardware AOD and sleep/wake optimizations in this release have only been tested on **OnePlus 12 (ColorOS 17 `CPH2573_17.0.2.300(EX01)`, Android 17 / SDK 37)**. If you encounter any issues on other devices or ROM versions, please open an [issue](https://github.com/nonlog/pixel-aod-xposed/issues).
+> 兼容性说明：本次新增的 Panoramic 硬件通道息屏与动画优化仅在 **OnePlus 12（ColorOS 17 `CPH2573_17.0.2.300(EX01)`，Android 17 / SDK 37）** 上测试通过，如在其他机型或系统版本遇到问题请提交 [Issue](https://github.com/nonlog/pixel-aod-xposed/issues)。
+
+### English
+#### Improvements
+- Switched ColorOS / OxygenOS Panoramic (Workshop) AOD to the native Panoramic hardware display channel for direct `ON -> DOZE_SUSPEND` transitions, eliminating the vendor LP1 blackout flash across Power Saving, All-Day, Scheduled, and Keep-AOD-While-Charging modes.
+- Added ambient-light adaptive AOD brightness for Panoramic DOZE that smoothly ramps from pre-sleep brightness without abrupt dim-then-brighten plunges.
+- Reduced desktop sleep-to-AOD and AOD-to-lockscreen wake latency by deferring non-critical notification polls and ambient light sensor registration off the SystemUI main-thread first-frame path, prewarming morph fonts, and synchronizing desktop dimming start with the first VSYNC frame.
+- Improved the in-app update dialog with scrollable release notes, clean Markdown formatting, locale-aware bilingual display, and a cached update proxy endpoint with GitHub API fallback.
+
+#### Bug Fixes
+- Fixed desktop double-tap lock and power-button sleep briefly flashing back to the home screen or wallpaper before hard-cutting to AOD on ColorOS 17.
+- Eliminated UDFPS fingerprint icon multi-flicker, disappear-reappear glitches, and double-draw flashes across lockscreen/desktop-to-AOD and wake handoffs via atomic `SurfaceSyncGroup` handoff and same-frame overlay bridging.
+- Fixed lockscreen notification stack blur ghosting during sleep/wake, contextual card (Tomorrow's Weather / Flashlight) wake drift, bouncer clock bounce, post-Quick-Settings hidden UDFPS icon, and stale AOD fingerprint touch wake issues.
+
+### 中文
+#### 新特性与优化
+- **Panoramic 硬件通道直通 `ON -> DOZE_SUSPEND`**：ColorOS / OxygenOS 全景息屏（Workshop AOD）改走原生 Panoramic 硬件显示通道，消除省电、全天、定时与充电常亮模式下的原厂 LP1 黑屏闪断。
+- **环境光自适应 AOD 亮度**：进入 Panoramic DOZE 时从息屏前亮度平滑过渡，并按室内外光线动态调节，避免低光下骤暗再回亮。
+- **息屏与唤醒提速**：将非关键通知轮询与光线传感器注册移出 SystemUI 主线程首帧路径、预热变宽字体，并将桌面息屏淡黑对齐首个 VSYNC 帧，显著降低桌面息屏与唤醒延迟。
+- **应用内更新弹窗优化**：支持长日志滚动、清洗原始 Markdown 符号、按系统语言优先展示中文/英文更新日志，并接入带缓存的更新检查代理（失败自动回退 GitHub API）。
+
+#### 问题修复
+- 修复 ColorOS 17 桌面双击锁屏与按电源键息屏时，短暂黑屏后回亮桌面或露出纯壁纸再硬切 AOD 的问题。
+- 通过 `SurfaceSyncGroup` 跨窗口原子交接与同帧叠加层桥接，消除锁屏/桌面进 AOD 及唤醒过程中的屏下指纹图标（UDFPS）多闪、消失重现与双绘闪烁。
+- 修复息屏/唤醒时锁屏通知栈毛玻璃残留、明日天气/手电筒卡片唤醒漂移、输密码界面时钟跳动、下拉控制中心后指纹图标残留隐藏以及息屏指纹误触唤醒问题。
+
 ## [0.1.82] - 2026-12-25
 ### Bug Fixes
 - Fixed the Pixel AOD session never starting and **Keep AOD while charging** having no effect on OxygenOS 16.0.5 Classic AOD devices where `AodRecord` omits `dispatch(event)` and inlines `AodUpdateManager#isDisplayModeAllowUpdateClock()` into `AodRecord#needUpdateClock()`, while keeping Panoramic / Workshop (`KeyguardPlugin`) AOD hosts untouched ([#11](https://github.com/nonlog/pixel-aod-xposed/pull/11), thanks to [@Ruchan10](https://github.com/Ruchan10)).

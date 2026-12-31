@@ -137,4 +137,41 @@ public final class ModuleUpdatePolicyTest {
         assertEquals(ModuleUpdatePolicy.Status.ERROR,
                 ModuleUpdatePolicy.evaluateRelease(installed, null).status);
     }
+
+    @Test
+    public void buildsSanitizedProxyUpdateUrl() {
+        String url = ModuleUpdatePolicy.buildProxyUpdateUrl("v0.2.0", 37, "CPH2573/CN");
+        assertTrue(url.startsWith(ModuleUpdatePolicy.PROXY_LATEST_RELEASE_URL + "?"));
+        assertTrue(url.contains("v=0.2.0"));
+        assertTrue(url.contains("sdk=37"));
+        assertTrue(url.contains("m=CPH2573CN"));
+    }
+
+    @Test
+    public void formatsBilingualMarkdownNotesForSelectedLocale() {
+        String raw = "## Pixel AOD for OPlus v0.2.0 (`versionCode 9082`)\n\n"
+                + "> Tested on **OnePlus 12** (`CPH2573`). Report bugs on [GitHub Issues](https://example.com).\n\n"
+                + "### English\n"
+                + "#### Improvements\n"
+                + "- Switched to **Panoramic** `ON -> DOZE_SUSPEND`.\n\n"
+                + "### \u4e2d\u6587\n"
+                + "#### \u65b0\u7279\u6027\u4e0e\u4f18\u5316\n"
+                + "- \u6539\u8d70 **Panoramic** `ON -> DOZE_SUSPEND` \u901a\u9053\u3002\n";
+
+        String en = ModuleUpdatePolicy.formatReleaseNotesForDisplay(raw, false);
+        assertFalse(en.contains("##"));
+        assertFalse(en.contains("**"));
+        assertFalse(en.contains("`"));
+        assertFalse(en.contains("https://example.com"));
+        assertTrue(en.contains("Tested on OnePlus 12 (CPH2573). Report bugs on GitHub Issues."));
+        assertTrue(en.contains("\u2022 Switched to Panoramic ON -> DOZE_SUSPEND."));
+        assertFalse(en.contains("\u65b0\u7279\u6027\u4e0e\u4f18\u5316"));
+
+        String zh = ModuleUpdatePolicy.formatReleaseNotesForDisplay(raw, true);
+        assertFalse(zh.contains("##"));
+        assertFalse(zh.contains("**"));
+        assertFalse(zh.contains("`"));
+        assertTrue(zh.contains("\u2022 \u6539\u8d70 Panoramic ON -> DOZE_SUSPEND \u901a\u9053\u3002"));
+        assertFalse(zh.contains("Switched to Panoramic"));
+    }
 }

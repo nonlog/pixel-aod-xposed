@@ -8,8 +8,10 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 // Pure GitHub release version comparison, JSON payload parsing, and update checker.
 final class ModuleUpdatePolicy {
@@ -17,13 +19,19 @@ final class ModuleUpdatePolicy {
     static final String REPO_URL = "https:" + "//github.com/nonlog/pixel-aod-xposed";
     static final String RELEASES_PAGE_URL =
             "https:" + "//github.com/nonlog/pixel-aod-xposed/releases";
+    static final String PROXY_LATEST_RELEASE_URL =
+            "https:" + "//pixelaod.414222.xyz/latest.json";
     static final String LATEST_RELEASE_API_URL =
             "https:" + "//api.github.com/repos/nonlog/pixel-aod-xposed/releases/latest";
     static final String RELEASES_LIST_API_URL =
             "https:" + "//api.github.com/repos/nonlog/pixel-aod-xposed/releases?per_page=1";
     private static final int CONNECT_TIMEOUT_MS = 8000;
     private static final int READ_TIMEOUT_MS = 8000;
-    private static final int MAX_BODY_CHARS = 1200;
+    private static final int MAX_BODY_CHARS = 4000;
+    private static final Pattern MD_LINK_PATTERN =
+            Pattern.compile("\\[([^\\]]+)\\]\\(([^)]+)\\)");
+    private static final Pattern MD_BOLD_PATTERN =
+            Pattern.compile("\\*\\*([^*]+)\\*\\*");
 
     private ModuleUpdatePolicy() {
     }
@@ -211,16 +219,161 @@ final class ModuleUpdatePolicy {
         return CheckResult.upToDate(release);
     }
 
-    static CheckResult checkForUpdates(String currentVersion) {
+    static String buildProxyUpdateUrl(String currentVersion, int sdkInt, String deviceModel) {
+        String version = sanitizeQueryValue(normalizeVersion(currentVersion), 24, "unknown");
+        String sdk = sdkInt > 0 ? String.valueOf(sdkInt) : "unknown";
+        String model = sanitizeQueryValue(deviceModel, 32, "unknown");
+        return PROXY_LATEST_RELEASE_URL
+                + "?v=" + encodeQueryValue(version)
+                + "&sdk=" + encodeQueryValue(sdk)
+                + "&m=" + encodeQueryValue(model);
+    }
+
+    static String formatReleaseNotesForDisplay(String rawBody, boolean preferChinese) {
+        if (rawBody == null) {
+            return "";
+        }
+        String normalized = rawBody.replace("\r\n", "\n").trim();
+        if (normalized.isEmpty()) {
+            return "";
+        }
+        String selected = selectBilingualSection(normalized, preferChinese);
+        StringBuilder out = new StringBuilder();
+        String[] lines = selected.split("\n");
+        boolean lastBlank = true;
+        for (String rawLine : lines) {
+            String line = rawLine.trim();
+            if (line.isEmpty()) {
+                if (!lastBlank && out.length() > 0) {
+                    out.append('\n');
+                    lastBlank = true;
+                }
+                continue;
+            }
+            if (line.startsWith("## Pixel AOD for OPlus v")) {
+                continue;
+            }
+            if (line.startsWith(">")) {
+                line = line.substring(1).trim();
+            } else if (line.startsWith("#### ")) {
+                line = line.substring(5).trim();
+            } else if (line.startsWith("### ")) {
+                line = line.substring(4).trim();
+            } else if (line.startsWith("## ")) {
+                line = line.substring(3).trim();
+            } else if (line.startsWith("- ") || line.startsWith("* ")) {
+                line = "\u2022 " + line.substring(2).trim();
+            }
+            line = stripInlineMarkdown(line);
+            if (line.isEmpty()) {
+                continue;
+            }
+            if (out.length() > 0) {
+                out.append('\n');
+            }
+            out.append(line);
+            lastBlank = false;
+        }
+        String formatted = out.toString().trim();
+        if (formatted.length() > MAX_BODY_CHARS) {
+            formatted = formatted.substring(0, MAX_BODY_CHARS).trim() + "\n...";
+        }
+        return formatted;
+    }
+
+    private static String selectBilingualSection(String normalized, boolean preferChinese) {
+        String enMarker = "\n### English";
+        String zhMarker = "\n### \u4e2d\u6587";
+        String padded = "\n" + normalized;
+        int enIdx = padded.indexOf(enMarker);
+        int zhIdx = padded.indexOf(zhMarker);
+        if (enIdx < 0 || zhIdx < 0) {
+            return normalized;
+        }
+        int firstHeading = Math.min(enIdx, zhIdx);
+        String preamble = padded.substring(0, firstHeading).trim();
+        String section;
+        if (preferChinese) {
+            int start = zhIdx + 1;
+            int end = enIdx > zhIdx ? enIdx : padded.length();
+            section = padded.substring(start, end).trim();
+            section = dropFirstLine(section);
+        } else {
+            int start = enIdx + 1;
+            int end = zhIdx > enIdx ? zhIdx : padded.length();
+            section = padded.substring(start, end).trim();
+            section = dropFirstLine(section);
+        }
+        if (preamble.isEmpty()) {
+            return section;
+        }
+        return preamble + "\n\n" + section;
+    }
+
+    private static String dropFirstLine(String text) {
+        int nl = text.indexOf('\n');
+        return nl >= 0 ? text.substring(nl + 1).trim() : "";
+    }
+
+    private static String stripInlineMarkdown(String line) {
+        String cleaned = MD_LINK_PATTERN.matcher(line).replaceAll("$1");
+        cleaned = MD_BOLD_PATTERN.matcher(cleaned).replaceAll("$1");
+        cleaned = cleaned.replace("`", "");
+        return cleaned.trim();
+    }
+
+    private static String sanitizeQueryValue(String raw, int maxLen, String fallback) {
+        if (raw == null) {
+            return fallback;
+        }
+        StringBuilder sb = new StringBuilder();
+        String trimmed = raw.trim();
+        for (int i = 0; i < trimmed.length() && sb.length() < maxLen; i++) {
+            char ch = trimmed.charAt(i);
+            if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+                    || (ch >= '0' && ch <= '9') || ch == '.' || ch == '_'
+                    || ch == '-' || ch == ' ') {
+                sb.append(ch);
+            }
+        }
+        String cleaned = sb.toString().trim();
+        return cleaned.isEmpty() ? fallback : cleaned;
+    }
+
+    private static String encodeQueryValue(String value) {
         try {
-            HttpResponse response = fetchJson(LATEST_RELEASE_API_URL);
-            if (response.code == 404) {
-                response = fetchJson(RELEASES_LIST_API_URL);
+            return URLEncoder.encode(value, StandardCharsets.UTF_8.name());
+        } catch (Throwable ignored) {
+            return value.replace(" ", "%20");
+        }
+    }
+
+    static CheckResult checkForUpdates(String currentVersion) {
+        return checkForUpdates(currentVersion, 0, "");
+    }
+
+    static CheckResult checkForUpdates(
+            String currentVersion, int sdkInt, String deviceModel) {
+        try {
+            ReleaseInfo release = null;
+            try {
+                HttpResponse proxyResponse = fetchJson(
+                        buildProxyUpdateUrl(currentVersion, sdkInt, deviceModel));
+                if (proxyResponse.code >= 200 && proxyResponse.code < 300) {
+                    release = parseReleaseJson(proxyResponse.body);
+                }
+            } catch (Throwable ignored) {
             }
-            if (response.code < 200 || response.code >= 300) {
-                return CheckResult.error("HTTP " + response.code);
+            if (release == null) {
+                HttpResponse response = fetchJson(LATEST_RELEASE_API_URL);
+                if (response.code == 404) {
+                    response = fetchJson(RELEASES_LIST_API_URL);
+                }
+                if (response.code < 200 || response.code >= 300) {
+                    return CheckResult.error("HTTP " + response.code);
+                }
+                release = parseReleaseJson(response.body);
             }
-            ReleaseInfo release = parseReleaseJson(response.body);
             if (release == null) {
                 return CheckResult.error("No published release found");
             }

@@ -1661,11 +1661,17 @@ fun PixelAodConfirmDialog(
             )
         },
         text = {
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodyMedium,
-                color = s.onSurfaceVariant
-            )
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = s.onSurfaceVariant
+                )
+            }
         },
         confirmButton = {
             TextButton(onClick = onConfirm) {
