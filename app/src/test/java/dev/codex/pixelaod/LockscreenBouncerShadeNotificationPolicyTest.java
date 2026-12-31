@@ -70,4 +70,30 @@ public final class LockscreenBouncerShadeNotificationPolicyTest {
         assertEquals(LockscreenBouncerShadeNotificationPolicy.DEFAULT_FALLBACK_MAX_NOTIFICATIONS,
                 LockscreenBouncerShadeNotificationPolicy.resolveRestoredMaxNotifications(0));
     }
+
+    @Test
+    public void restingKeyguardShadeExpandedFractionDoesNotTriggerBouncerNotificationReveal() {
+        // Resting PRIMARY_BOUNCER on KEYGUARD (barState=1) has mShadeExpandedFraction=1.0f while
+        // drag and transition progress are 0f: must NOT expose notification cards over the bouncer.
+        float restingPull = LockscreenBouncerShadeNotificationPolicy
+                .resolveEffectiveShadePullFraction(1, false, 1.0f, 0.0f, 0.0f);
+        assertEquals(0.0f, restingPull, 0.0001f);
+        assertFalse(LockscreenBouncerShadeNotificationPolicy.isEligibleInteractiveBouncerShade(
+                true, true, false, true, true, 1, restingPull));
+
+        // Actual pull-down from bouncer ramps drag/transition progress and becomes eligible.
+        float activePull = LockscreenBouncerShadeNotificationPolicy
+                .resolveEffectiveShadePullFraction(1, false, 1.0f, 0.35f, 0.20f);
+        assertEquals(0.35f, activePull, 0.0001f);
+        assertTrue(LockscreenBouncerShadeNotificationPolicy.isEligibleInteractiveBouncerShade(
+                true, true, false, true, true, 1, activePull));
+
+        // SHADE_LOCKED (barState=2) continues to honor raw shadeExpandedFraction.
+        assertEquals(0.8f, LockscreenBouncerShadeNotificationPolicy
+                .resolveEffectiveShadePullFraction(2, false, 0.8f, 0.0f, 0.0f), 0.0001f);
+
+        // Dozing always returns 0f.
+        assertEquals(0.0f, LockscreenBouncerShadeNotificationPolicy
+                .resolveEffectiveShadePullFraction(1, true, 1.0f, 0.8f, 0.8f), 0.0001f);
+    }
 }

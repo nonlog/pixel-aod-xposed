@@ -26,6 +26,30 @@ final class LockscreenBouncerShadeNotificationPolicy {
     private LockscreenBouncerShadeNotificationPolicy() {
     }
 
+    /**
+     * Resolves actual Shade/QS pull-down progress without treating the resting Keyguard panel's
+     * {@code mShadeExpandedFraction == 1.0f} as an active shade pull on {@code PRIMARY_BOUNCER}.
+     */
+    static float resolveEffectiveShadePullFraction(
+            int barState,
+            boolean dozing,
+            float rawShadeExpandedFraction,
+            float lockscreenShadeDragProgress,
+            float transitioningToFullShadeProgress) {
+        if (dozing) {
+            return 0f;
+        }
+        float drag = clamp01(lockscreenShadeDragProgress);
+        float transition = clamp01(transitioningToFullShadeProgress);
+        if (barState == STATUS_BAR_STATE_KEYGUARD) {
+            return Math.max(drag, transition);
+        }
+        if (barState == STATUS_BAR_STATE_SHADE_LOCKED) {
+            return Math.max(clamp01(rawShadeExpandedFraction), transition);
+        }
+        return 0f;
+    }
+
     static boolean isEligibleInteractiveBouncerShade(
             boolean moduleEnabled,
             boolean deviceInteractive,

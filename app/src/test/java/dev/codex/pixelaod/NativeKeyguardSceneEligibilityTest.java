@@ -209,4 +209,31 @@ public final class NativeKeyguardSceneEligibilityTest {
         assertFalse(NativeKeyguardSceneEligibility.isBouncerActiveOrRecentlyExiting(
                 unlockedGone, 7_050L, 450L));
     }
+
+    @Test
+    public void occludedReturnActiveOrSettlingCoversTimerAlarmCallReturnOnly() {
+        NativeKeyguardSceneEligibility gate = new NativeKeyguardSceneEligibility();
+
+        NativeKeyguardSceneEligibility.Snapshot occludedReturnStarted = gate.observe(
+                "OCCLUDED", "LOCKSCREEN", 0.0f, "STARTED", "owner", "alarm-end", 10_000L);
+        assertTrue(NativeKeyguardSceneEligibility.isOccludedReturnActiveOrSettling(
+                occludedReturnStarted, 10_010L, 450L));
+
+        NativeKeyguardSceneEligibility.Snapshot occludedReturnRunning = gate.observe(
+                "OCCLUDED", "LOCKSCREEN", 0.5f, "RUNNING", "owner", "alarm-end", 10_100L);
+        assertTrue(NativeKeyguardSceneEligibility.isOccludedReturnActiveOrSettling(
+                occludedReturnRunning, 10_120L, 450L));
+
+        NativeKeyguardSceneEligibility.Snapshot occludedReturnFinished = gate.observe(
+                "OCCLUDED", "LOCKSCREEN", 1.0f, "FINISHED", "owner", "alarm-end", 10_200L);
+        assertTrue(NativeKeyguardSceneEligibility.isOccludedReturnActiveOrSettling(
+                occludedReturnFinished, 10_500L, 450L));
+        assertFalse(NativeKeyguardSceneEligibility.isOccludedReturnActiveOrSettling(
+                occludedReturnFinished, 10_700L, 450L));
+
+        NativeKeyguardSceneEligibility.Snapshot normalWake = gate.observe(
+                "AOD", "LOCKSCREEN", 1.0f, "FINISHED", "owner", "wake", 11_000L);
+        assertFalse(NativeKeyguardSceneEligibility.isOccludedReturnActiveOrSettling(
+                normalWake, 11_050L, 450L));
+    }
 }

@@ -5,6 +5,7 @@ import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
 import android.os.Bundle;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
@@ -668,11 +669,15 @@ final class PixelClockPluginHostController {
                 RenderState renderState = readRenderState(plugin, false);
                 Integer clockSizeState = renderState != null
                         ? renderState.clockSizeState : null;
+                boolean returnHasContent =
+                        LockscreenStackPositionController.hasVisibleLockscreenContent()
+                                || LockscreenStackPositionController
+                                        .hasLockscreenContentForNativeReturn();
                 clockSizeState = PixelClockPluginPresentationMapper
                         .resolveEffectiveLockscreenClockSizeState(
                                 PixelClockPluginPresentationMapper.UI_STATE_KEYGUARD,
                                 clockSizeState,
-                                LockscreenStackPositionController.hasVisibleLockscreenContent());
+                                returnHasContent);
                 PixelClockPluginPresentationMapper.Mapping mapping =
                         PixelClockPluginPresentationMapper.forcedLockscreenEntry(
                                 clockSizeState, false, DEFAULT_AOD_CONTENT);
@@ -1458,8 +1463,15 @@ final class PixelClockPluginHostController {
             record.prearmedAodScene = null;
         }
 
+        boolean occludedReturnSettling =
+                NativeKeyguardSceneEligibility.isOccludedReturnActiveOrSettling(
+                        PixelAodRuntimeState.nativeKeyguardSceneSnapshot(),
+                        SystemClock.uptimeMillis(),
+                        450L);
         boolean visibleLockscreenContent =
-                LockscreenStackPositionController.hasVisibleLockscreenContent();
+                LockscreenStackPositionController.hasVisibleLockscreenContent()
+                        || (occludedReturnSettling
+                        && LockscreenStackPositionController.hasLockscreenContentForNativeReturn());
         Integer effectiveClockSizeState = PixelClockPluginPresentationMapper
                 .resolveEffectiveLockscreenClockSizeState(
                         renderState.uiState,

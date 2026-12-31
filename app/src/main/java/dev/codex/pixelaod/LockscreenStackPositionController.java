@@ -48,6 +48,21 @@ final class LockscreenStackPositionController {
                 suppressSmallSizeDeliverHookInstalled, lastPanelHasVisibleLockscreenContent);
     }
 
+    /**
+     * Live check used during {@code OCCLUDED/bouncer -> LOCKSCREEN} return so the clock preloads
+     * directly in {@code SMALL} when expanded lockscreen notifications or media are already active,
+     * instead of flashing {@code LARGE} until ColorOS's view-model flow finishes settling.
+     */
+    static boolean hasLockscreenContentForNativeReturn() {
+        Object controller = lastPanelController.get();
+        if (controller != null) {
+            Object panelObj = readFieldOrNull(controller, "mView");
+            View panelView = panelObj instanceof View ? (View) panelObj : null;
+            return hasVisiblePanelLockscreenContent(controller, panelView, true);
+        }
+        return lastPanelHasVisibleLockscreenContent;
+    }
+
     static boolean hasReclaimedLockscreenTopPadding() {
         return lastReclaimedTopPaddingPx > 0;
     }
@@ -411,6 +426,11 @@ final class LockscreenStackPositionController {
     }
 
     private static boolean hasVisiblePanelLockscreenContent(Object controller, View panelView) {
+        return hasVisiblePanelLockscreenContent(controller, panelView, false);
+    }
+
+    private static boolean hasVisiblePanelLockscreenContent(Object controller, View panelView,
+            boolean allowHiddenStack) {
         Object keyguardMedia = readFieldOrNull(controller, "mKeyguardMediaController");
         if (Boolean.TRUE.equals(invokeBooleanMethod(keyguardMedia, "isVisible"))) {
             return true;
@@ -430,7 +450,7 @@ final class LockscreenStackPositionController {
         if (stack == null) {
             return false;
         }
-        return hasVisibleExpandedNotificationRow(stack);
+        return hasVisibleExpandedNotificationRow(stack, allowHiddenStack);
     }
 
     private static ViewGroup findNotificationStack(Object controller, View panelView) {
@@ -453,13 +473,15 @@ final class LockscreenStackPositionController {
         return null;
     }
 
-    private static boolean hasVisibleExpandedNotificationRow(ViewGroup stack) {
+    private static boolean hasVisibleExpandedNotificationRow(ViewGroup stack,
+            boolean allowHiddenStack) {
         if (stack == null) {
             return false;
         }
         boolean hiddenByAodTransition =
                 LockscreenStackAodTransitionController.isManagingStackHidden();
-        if (!hiddenByAodTransition && (!stack.isShown() || stack.getAlpha() <= 0.05f)) {
+        if (!allowHiddenStack && !hiddenByAodTransition
+                && (!stack.isShown() || stack.getAlpha() <= 0.05f)) {
             return false;
         }
         int screenHeight = stack.getResources().getDisplayMetrics().heightPixels;

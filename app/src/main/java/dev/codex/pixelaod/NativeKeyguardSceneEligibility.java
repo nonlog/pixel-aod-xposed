@@ -188,6 +188,25 @@ final class NativeKeyguardSceneEligibility {
         return false;
     }
 
+    static boolean isOccludedReturnActiveOrSettling(Snapshot snapshot,
+            long nowUptimeMs, long graceWindowMs) {
+        if (snapshot == null) {
+            return false;
+        }
+        if (snapshot.from == Scene.OCCLUDED && snapshot.to == Scene.LOCKSCREEN) {
+            if (snapshot.phase == Phase.STARTED || snapshot.phase == Phase.RUNNING) {
+                return true;
+            }
+            if (snapshot.phase == Phase.FINISHED
+                    && graceWindowMs > 0L
+                    && snapshot.lastBouncerOrOccludedActivityUptimeMs != Long.MIN_VALUE) {
+                long elapsed = nowUptimeMs - snapshot.lastBouncerOrOccludedActivityUptimeMs;
+                return elapsed >= 0L && elapsed <= graceWindowMs;
+            }
+        }
+        return false;
+    }
+
     static boolean isBouncerActiveOrRecentlyExiting(Snapshot snapshot,
             long nowUptimeMs, long graceWindowMs) {
         if (snapshot == null) {

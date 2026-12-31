@@ -101,8 +101,9 @@ final class LockscreenBouncerShadeNotificationController {
                         : 0f;
                 float transitionFrac = readFloatField(
                         qsCtrl, "mTransitioningToFullShadeProgress", 0f);
-                float effectiveShade = LockscreenBouncerShadeNotificationPolicy.clamp01(
-                        Math.max(shadeFrac, Math.max(dragFrac, transitionFrac)));
+                float effectiveShade = LockscreenBouncerShadeNotificationPolicy
+                        .resolveEffectiveShadePullFraction(
+                                barState, dozing, shadeFrac, dragFrac, transitionFrac);
                 float computedQs = LockscreenBouncerShadeNotificationPolicy.clamp01(
                         invokeFloatMethod(qsCtrl, "computeExpansionFraction", 0f));
 
