@@ -174,13 +174,23 @@ async function fetchLatestRelease(env) {
   return response;
 }
 
+const SEMVER_RE = /^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9._-]+)?$/;
+
 async function recordCheckin(request, env) {
   if (!env.PIXELAOD_STATS) return;
   try {
+    const ua = request.headers.get("User-Agent") || "";
+    if (!ua.startsWith("PixelAOD-Android")) return;
+
     const url = new URL(request.url);
-    const version = sanitizeParam(url.searchParams.get("v"), 24);
-    const sdk = sanitizeParam(url.searchParams.get("sdk"), 8);
-    const model = sanitizeParam(url.searchParams.get("m"), 32);
+    const version = sanitizeParam(url.searchParams.get("v"), 24, "");
+    const sdkRaw = sanitizeParam(url.searchParams.get("sdk"), 8, "");
+    const model = sanitizeParam(url.searchParams.get("m"), 32, "");
+    const sdkNum = Number.parseInt(sdkRaw, 10);
+    if (!SEMVER_RE.test(version)) return;
+    if (!Number.isFinite(sdkNum) || String(sdkNum) !== sdkRaw || sdkNum < 26 || sdkNum > 99) return;
+    if (!model || model.toLowerCase() === "unknown") return;
+    const sdk = String(sdkNum);
     const day = utcDayString();
     const ip = request.headers.get("CF-Connecting-IP") || "";
     const salt = env.STATS_SALT || "pixelaod-v1";
@@ -472,8 +482,15 @@ export default {
     if (url.pathname === "/stats") {
       return handleStats(request, env);
     }
-    if (url.pathname === "/latest.json" || url.pathname === "/") {
-      ctx.waitUntil(recordCheckin(request, env));
+    if (url.pathname === "/") {
+      return new Response("Pixel AOD Update Proxy\n", {
+        headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=3600" },
+      });
+    }
+    if (url.pathname === "/latest.json") {
+      if (request.method === "GET") {
+        ctx.waitUntil(recordCheckin(request, env));
+      }
       const resp = await fetchLatestRelease(env);
       const out = new Response(resp.body, resp);
       out.headers.set("Access-Control-Allow-Origin", "*");
